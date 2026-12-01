@@ -8,6 +8,10 @@ export default defineConfig({
     // Prefer source files over generated JavaScript artifacts that may exist in src/.
     extensions: [".ts", ".tsx", ".mts", ".js", ".jsx", ".mjs", ".json"],
     alias: [
+      {
+        find: /^@genotype\/engine-wasm$/,
+        replacement: `${root}crates/wasm-adapter/pkg/genotype_wasm.js`,
+      },
       { find: /^effect$/, replacement: `${root}packages/core/node_modules/effect/dist/index.js` },
       { find: /^@genotype\/core$/, replacement: `${root}packages/core/src/index.ts` },
       {

@@ -1,7 +1,7 @@
-import { createFastqRecord } from "@genotype/core/constructors";
+import { createFastaRecord, createFastqRecord } from "@genotype/core/constructors";
 import type { FastqBatch } from "@genotype/core/backend/types";
 import { GenotypeString, genotypeStringInternal } from "@genotype/core/genotype-string";
-import type { FastqSequence, QualityEncoding } from "@genotype/core/types";
+import type { FastaSequence, FastqSequence, QualityEncoding } from "@genotype/core/types";
 
 const utf8Encoder = new TextEncoder();
 const utf8Decoder = new TextDecoder("utf-8");
@@ -11,13 +11,13 @@ type FastqFields = readonly [Uint8Array, Uint8Array, Uint8Array, Uint8Array];
 const emptyField = new Uint8Array(0);
 const offsetsPerRecord = 4 * Uint32Array.BYTES_PER_ELEMENT;
 
-function encodeFields(record: FastqSequence): FastqFields {
+function encodeFields(record: FastaSequence | FastqSequence): FastqFields {
   return [
     utf8Encoder.encode(record.id),
     record.description === undefined ? emptyField : utf8Encoder.encode(record.description),
     // Borrow read-only here; packFields copies into independently owned columns.
     genotypeStringInternal.mutableBytes(record.sequence),
-    genotypeStringInternal.mutableBytes(record.quality),
+    record.format === "fastq" ? genotypeStringInternal.mutableBytes(record.quality) : emptyField,
   ];
 }
 
@@ -27,7 +27,7 @@ export function packFastqBatch(sequences: readonly FastqSequence[]): FastqBatch 
 
 /** @internal Packs whole records, counting UTF-8 bytes and every offset. */
 export async function* packFastqBatches(
-  sequences: AsyncIterable<FastqSequence>,
+  sequences: AsyncIterable<FastaSequence | FastqSequence>,
   targetBytes: number,
   targetRecords: number
 ): AsyncGenerator<FastqBatch> {
@@ -118,6 +118,24 @@ export function* unpackFastqBatch(
       quality: GenotypeString.fromBytes(batch.qualityData.subarray(qualityStart, qualityEnd)),
       qualityEncoding,
       description,
+    });
+  }
+}
+
+/** @internal Decode the same packed columns, with no quality on a FASTA output. */
+export function* unpackFastaSortBatch(batch: FastqBatch): Iterable<FastaSequence> {
+  for (let i = 0; i < batch.count; i++) {
+    const description = utf8Decoder.decode(
+      batch.descriptionData.subarray(batch.descriptionOffsets[i], batch.descriptionOffsets[i + 1])
+    );
+    yield createFastaRecord({
+      id: utf8Decoder.decode(
+        batch.nameData.subarray(batch.nameOffsets[i], batch.nameOffsets[i + 1])
+      ),
+      description: description || undefined,
+      sequence: GenotypeString.fromBytes(
+        batch.sequenceData.subarray(batch.sequenceOffsets[i], batch.sequenceOffsets[i + 1])
+      ),
     });
   }
 }

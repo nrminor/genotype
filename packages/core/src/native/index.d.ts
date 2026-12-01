@@ -28,7 +28,7 @@ export declare class FastqReader {
 }
 
 export declare class FastqSequenceSorter {
-  static create(order: string, memoryBudget: number, tempDir?: string | undefined | null): FastqSequenceSorter
+  static create(config: FastqSequenceSorterConfig): FastqSequenceSorter
   pushBatch(nameData: Uint8Array, nameOffsets: Uint32Array, descriptionData: Uint8Array, descriptionOffsets: Uint32Array, sequenceData: Uint8Array, sequenceOffsets: Uint32Array, qualityData: Uint8Array, qualityOffsets: Uint32Array, count: number): Promise<void>
   finishInput(): Promise<void>
   readBatch(maxRecords: number): Promise<FastqBatch | null>
@@ -88,6 +88,16 @@ export interface FastqBatch {
   sequenceOffsets: Array<number>
   qualityData: Buffer
   qualityOffsets: Array<number>
+}
+
+export interface FastqSequenceSorterConfig {
+  order: string
+  memoryBudget?: number
+  tempDir?: string
+  dedup?: string
+  memory: boolean
+  fasta: boolean
+  by?: string
 }
 
 export declare function findPatternBatch(sequences: Uint8Array, offsets: Uint32Array, pattern: Uint8Array, maxEdits: number, caseInsensitive: boolean): PatternSearchResult

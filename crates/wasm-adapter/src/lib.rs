@@ -548,6 +548,83 @@ impl From<engine::fastq::FastqBatch> for WasmFastqBatch {
 }
 
 #[wasm_bindgen]
+pub struct WasmFastqSequenceSorter {
+    inner: engine::sequence_sort::MemorySequenceSorter,
+}
+
+#[wasm_bindgen]
+impl WasmFastqSequenceSorter {
+    #[wasm_bindgen(constructor)]
+    #[allow(
+        clippy::needless_pass_by_value,
+        reason = "wasm-bindgen takes optional JS strings by value"
+    )]
+    pub fn new(
+        fasta: bool,
+        descending: bool,
+        dedup: Option<String>,
+        by: &str,
+    ) -> Result<WasmFastqSequenceSorter, JsError> {
+        let dedup = dedup
+            .as_deref()
+            .map(engine::sequence_sort::DedupBy::parse)
+            .transpose()
+            .map_err(engine_err)?;
+        let format = if fasta {
+            engine::sequence_sort::SortFormat::Fasta
+        } else {
+            engine::sequence_sort::SortFormat::Fastq
+        };
+        let by = engine::sequence_sort::RawSortBy::parse(by).map_err(engine_err)?;
+        Ok(Self {
+            inner: engine::sequence_sort::MemorySequenceSorter::new(format, by, descending, dedup),
+        })
+    }
+
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "Match the packed FASTQ column ABI"
+    )]
+    pub fn push_batch(
+        &mut self,
+        name_data: Vec<u8>,
+        name_offsets: Vec<u32>,
+        description_data: Vec<u8>,
+        description_offsets: Vec<u32>,
+        sequence_data: Vec<u8>,
+        sequence_offsets: Vec<u32>,
+        quality_data: Vec<u8>,
+        quality_offsets: Vec<u32>,
+        count: u32,
+    ) -> Result<(), JsError> {
+        self.inner
+            .push_batch(engine::fastq::FastqBatch {
+                count,
+                name_data,
+                name_offsets,
+                description_data,
+                description_offsets,
+                sequence_data,
+                sequence_offsets,
+                quality_data,
+                quality_offsets,
+            })
+            .map_err(engine_err)
+    }
+
+    pub fn finish_input(&mut self) -> Result<(), JsError> {
+        self.inner.finish_input().map_err(engine_err)
+    }
+
+    pub fn read_batch(&mut self, max_records: u32) -> Result<Option<WasmFastqBatch>, JsError> {
+        self.inner
+            .read_batch(max_records)
+            .map(|batch| batch.map(Into::into))
+            .map_err(engine_err)
+    }
+}
+
+#[wasm_bindgen]
 pub struct WasmFastqReader {
     inner: engine::fastq::FastqReader,
 }

@@ -14,6 +14,7 @@ import * as backend from "@genotype/core/backend/service";
 import { createFastaRecord, createFastqRecord } from "@genotype/core/constructors";
 import { packFastqBatch, packFastqBatches } from "@genotype/core/formats/fastq/batch";
 import { SortProcessor } from "@genotype/core/operations/sort";
+import { seqops } from "@genotype/core/operations";
 import type { AbstractSequence, FastqSequence } from "@genotype/core/types";
 import type { SortOptions } from "@genotype/core/operations/core/sequence-sorter";
 import "../matchers";
@@ -60,6 +61,67 @@ describe("SortProcessor", () => {
   });
 
   describe("native exact FASTQ sorting", () => {
+    test("can select the shared memory sorter for native FASTQ", async () => {
+      const sorted = await seqops(
+        toAsyncIterable([
+          createFastq("low", "C", "!"),
+          createFastq("case", "a", "I"),
+          createFastq("high", "C", "I"),
+        ])
+      )
+        .sort({ by: "sequence", mode: "memory", order: "desc", dedup: "sequence" })
+        .collect();
+      expect(sorted.map((row) => row.id)).toEqual(["case", "high"]);
+    });
+
+    test("does not emit a partial sort when a later input changes format", async () => {
+      async function* mixed() {
+        yield createFastq("read", "C", "I");
+        yield createFastaRecord({ id: "reference", sequence: "A" });
+      }
+      const rows = seqops(mixed()).sort({ by: "sequence" });
+      await expect(rows.collect()).rejects.toThrow(/expected fastq, got fasta/);
+    });
+
+    test("dedup compares adjacent decoded IDs across spills and output batches", async () => {
+      const sorter = await backend.createFastqSequenceSorter({
+        order: "asc",
+        memoryBudget: 1,
+        dedup: "id",
+      });
+      try {
+        for (const [id, description, sequence] of [
+          ["repeat", "last", "T"],
+          ["repeat", "drop", "C"],
+          ["boundary", "middle", "G"],
+          ["repeat", "first", "A"],
+        ] as const) {
+          await sorter.pushBatch(
+            packFastqBatch([
+              createFastqRecord({
+                id,
+                description,
+                sequence,
+                quality: "I",
+                qualityEncoding: "phred33",
+              }),
+            ])
+          );
+        }
+        await sorter.finishInput();
+        const decoder = new TextDecoder();
+        const descriptions = [];
+        for (;;) {
+          const batch = await sorter.readBatch(1);
+          if (batch === null) break;
+          descriptions.push(decoder.decode(batch.descriptionData));
+        }
+        expect(descriptions).toEqual(["first", "middle", "last"]);
+      } finally {
+        await sorter.close();
+      }
+    });
+
     test("preserves raw fields and retains batches across reads and close", async () => {
       const sorter = await backend.createFastqSequenceSorter({ order: "asc", memoryBudget: 1 });
       const lower = createFastqRecord({

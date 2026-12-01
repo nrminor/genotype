@@ -31,8 +31,20 @@ const SortOptionsSchema = type({
   "tempDir?": "string",
   "memoryBudget?": "number>=1048576",
   "unique?": "boolean",
+  "dedup?": "'id' | 'sequence' | 'sequence-quality'",
+  "mode?": "'memory' | 'external'",
   "qualityEncoding?": "'phred33' | 'phred64'",
 }).narrow((options, ctx) => {
+  const raw = options.by === "sequence" || options.by === "id";
+  if (options.mode !== undefined && !raw) {
+    return ctx.reject({ expected: "mode requires exact sequence sorting", path: ["mode"] });
+  }
+  if (options.dedup !== undefined && (!raw || options.unique)) {
+    return ctx.reject({
+      expected: "dedup requires exact sequence sorting without unique",
+      path: ["dedup"],
+    });
+  }
   if (options.by === "quality") {
     if (!options.qualityEncoding) {
       return ctx.reject({

@@ -57,9 +57,19 @@
 
 import { createFastaRecord, createFastqRecord } from "@genotype/core/constructors";
 import { createFastqSequenceSorter } from "@genotype/core/backend/service";
-import { packFastqBatches, unpackFastqBatch } from "@genotype/core/formats/fastq/batch";
+import type { FastqSequenceSorterHandle } from "@genotype/core/backend/types";
+import {
+  packFastqBatches,
+  unpackFastaSortBatch,
+  unpackFastqBatch,
+} from "@genotype/core/formats/fastq/batch";
 import { Bases } from "@genotype/core/genotype-string";
-import type { AbstractSequence, FastqSequence, QualityEncoding } from "@genotype/core/types";
+import type {
+  AbstractSequence,
+  FastaSequence,
+  FastqSequence,
+  QualityEncoding,
+} from "@genotype/core/types";
 import { ExternalSorter } from "./memory";
 import { calculateAverageQuality } from "./quality";
 
@@ -103,8 +113,10 @@ interface NormalizedSortOptions {
   by: SortBy;
   order: SortOrder;
   tempDir?: string | undefined;
-  memoryBudget: number;
+  memoryBudget?: number | undefined;
+  mode?: SortOptions["mode"];
   unique: boolean;
+  dedup?: SortOptions["dedup"];
   qualityEncoding: "phred33" | "phred64";
 }
 
@@ -153,12 +165,18 @@ export interface SortOptions {
    */
   memoryBudget?: number;
 
+  /** Memory sorting never spills. External sorting is only available for native FASTQ. */
+  mode?: "memory" | "external";
+
   /**
    * Remove duplicate sequences during sort.
    * Uses Set for memory-efficient deduplication.
    * @default false
    */
   unique?: boolean;
+
+  /** Keep the first matching record in each adjacent group of sorted output. */
+  dedup?: "id" | "sequence" | "sequence-quality";
 
   /**
    * Quality score encoding for FASTQ sorting.
@@ -300,9 +318,11 @@ export class SequenceSorter {
     this.options = {
       by: options.by ?? "length",
       order: options.order ?? defaultOrderFor(options.by ?? "length"),
-      tempDir: options.tempDir ?? "/tmp",
-      memoryBudget: options.memoryBudget ?? 100_000_000,
+      tempDir: options.tempDir,
+      memoryBudget: options.memoryBudget,
+      mode: options.mode,
       unique: options.unique ?? false,
+      dedup: options.dedup,
       qualityEncoding: options.qualityEncoding ?? "phred33",
     };
 
@@ -334,8 +354,8 @@ export class SequenceSorter {
    * temporary files are created in tempDir.
    */
   async *sort(sequences: AsyncIterable<AbstractSequence>): AsyncGenerator<AbstractSequence> {
-    if (this.options.by === "sequence") {
-      yield* this.sortFastqBySequence(sequences);
+    if (this.options.by === "sequence" || this.options.by === "id") {
+      yield* this.sortRaw(sequences, this.options.by);
       return;
     }
 
@@ -344,8 +364,8 @@ export class SequenceSorter {
 
     // Create external sorter with sequence-specific serialization
     const sorter = new ExternalSorter<AbstractSequence>(
-      this.options.memoryBudget,
-      this.options.tempDir,
+      this.options.memoryBudget ?? 100_000_000,
+      this.options.tempDir ?? "/tmp",
       this.serializeSequence.bind(this),
       this.deserializeSequence.bind(this)
     );
@@ -560,61 +580,73 @@ export class SequenceSorter {
     return `${seq.id}:${seq.sequence}`;
   }
 
-  private async *sortFastqBySequence(
-    sequences: AsyncIterable<AbstractSequence>
-  ): AsyncGenerator<FastqSequence> {
+  private async *sortRaw(
+    sequences: AsyncIterable<AbstractSequence>,
+    by: "sequence" | "id"
+  ): AsyncGenerator<FastaSequence | FastqSequence> {
     if (this.options.unique) {
-      throw new Error(
-        "sort({ by: 'sequence', unique: true }) is not supported by the native sorter"
-      );
+      throw new Error("sort no longer accepts unique for this order; use adjacent dedup instead");
     }
 
-    const sorter = await createFastqSequenceSorter({
-      order: this.options.order,
-      memoryBudget: this.options.memoryBudget,
-      tempDir: this.options.tempDir,
-    });
-
+    const inputFormat: { value?: "fasta" | "fastq" } = {};
+    let sorter: FastqSequenceSorterHandle | undefined;
     let failed = false;
     try {
-      const input = fastqSortInput(sequences, this.options.qualityEncoding);
+      const input = exactSortInput(sequences, this.options.qualityEncoding, inputFormat);
       for await (const batch of packFastqBatches(
         input,
         NATIVE_SORT_INPUT_BYTES,
         NATIVE_SORT_INPUT_RECORDS
       )) {
+        sorter ??= await createFastqSequenceSorter({
+          order: this.options.order,
+          memoryBudget: this.options.memoryBudget,
+          tempDir: this.options.tempDir,
+          dedup: this.options.dedup,
+          mode: this.options.mode,
+          format: inputFormat.value,
+          by,
+        });
         await sorter.pushBatch(batch);
       }
 
+      if (sorter === undefined) return;
       await sorter.finishInput();
 
       for (;;) {
         const sortedBatch = await sorter.readBatch(NATIVE_SORT_OUTPUT_RECORDS);
         if (sortedBatch === null) break;
-        for (const record of unpackFastqBatch(sortedBatch, this.options.qualityEncoding)) {
-          yield record;
-        }
+        yield* inputFormat.value === "fasta"
+          ? unpackFastaSortBatch(sortedBatch)
+          : unpackFastqBatch(sortedBatch, this.options.qualityEncoding);
       }
     } catch (error) {
       failed = true;
       throw error;
     } finally {
-      await sorter.close().catch((error: unknown) => {
+      await sorter?.close().catch((error: unknown) => {
         if (!failed) throw error;
       });
     }
   }
 }
 
-async function* fastqSortInput(
+async function* exactSortInput(
   sequences: AsyncIterable<AbstractSequence>,
-  qualityEncoding: QualityEncoding
-): AsyncGenerator<FastqSequence> {
+  qualityEncoding: QualityEncoding,
+  format: { value?: "fasta" | "fastq" }
+): AsyncGenerator<FastaSequence | FastqSequence> {
   for await (const sequence of sequences) {
-    if (!isFastqSequence(sequence)) {
-      throw new Error("sort({ by: 'sequence' }) currently requires FASTQ records");
+    if (!isFastxSequence(sequence)) {
+      throw new Error("sequence sorting requires FASTA or FASTQ records");
     }
-    if (sequence.qualityEncoding !== qualityEncoding) {
+    format.value ??= sequence.format;
+    if (sequence.format !== format.value) {
+      throw new Error(
+        `sequence sorting requires one format; expected ${format.value}, got ${sequence.format}`
+      );
+    }
+    if (sequence.format === "fastq" && sequence.qualityEncoding !== qualityEncoding) {
       throw new Error(
         `FASTQ quality encoding ${sequence.qualityEncoding} does not match sorter encoding ${qualityEncoding}`
       );
@@ -623,8 +655,8 @@ async function* fastqSortInput(
   }
 }
 
-function isFastqSequence(sequence: AbstractSequence): sequence is FastqSequence {
-  return "quality" in sequence && sequence.quality !== undefined;
+function isFastxSequence(sequence: AbstractSequence): sequence is FastaSequence | FastqSequence {
+  return "format" in sequence && (sequence.format === "fasta" || sequence.format === "fastq");
 }
 
 /**

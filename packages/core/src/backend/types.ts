@@ -132,8 +132,12 @@ export interface FastqWriterHandle {
  */
 export interface FastqSequenceSortOptions {
   order: "asc" | "desc";
-  memoryBudget: number;
+  memoryBudget?: number | undefined;
   tempDir?: string | undefined;
+  dedup?: "id" | "sequence" | "sequence-quality" | undefined;
+  mode?: "memory" | "external" | undefined;
+  format?: "fasta" | "fastq" | undefined;
+  by?: "sequence" | "id" | undefined;
 }
 
 /**

@@ -91,6 +91,8 @@
 !/crates/engine/Cargo.toml
 !/crates/engine/src/
 !/crates/engine/src/*.rs
+!/crates/engine/src/sequence_sort/
+!/crates/engine/src/sequence_sort/*.rs
 !/crates/napi-adapter/
 !/crates/napi-adapter/Cargo.toml
 !/crates/napi-adapter/build.rs

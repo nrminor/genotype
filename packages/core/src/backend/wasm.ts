@@ -28,6 +28,7 @@ import type {
   FastaWriterHandle,
   FastqBatch,
   FastqReaderHandle,
+  FastqSequenceSorterHandle,
   FastqWriterHandle,
 } from "./types";
 
@@ -529,13 +530,77 @@ function buildFromModule(wasm: WasmModule) {
             message: e instanceof Error ? e.message : String(e),
           }),
       }),
-    createFastqSequenceSorter: () =>
-      Effect.fail(
-        new BackendUnavailableError({
-          method: "createFastqSequenceSorter",
-          message: "wasm backend does not support native FASTQ sequence sorting",
-        })
-      ),
+    createFastqSequenceSorter: (options) =>
+      Effect.try({
+        try: (): FastqSequenceSorterHandle => {
+          if (
+            options.mode === "external" ||
+            options.tempDir !== undefined ||
+            options.memoryBudget !== undefined
+          ) {
+            throw new Error(
+              "the WASM sorter only supports memory sorting without external spill settings"
+            );
+          }
+          let sorter = new wasm.WasmFastqSequenceSorter(
+            options.format === "fasta",
+            options.order === "desc",
+            options.dedup,
+            options.by ?? "sequence"
+          );
+          const open = () => {
+            if (!sorter) throw new Error("sequence sorter is closed");
+            return sorter;
+          };
+          return {
+            async pushBatch(batch) {
+              open().push_batch(
+                batch.nameData,
+                batch.nameOffsets,
+                batch.descriptionData,
+                batch.descriptionOffsets,
+                batch.sequenceData,
+                batch.sequenceOffsets,
+                batch.qualityData,
+                batch.qualityOffsets,
+                batch.count
+              );
+            },
+            async finishInput() {
+              open().finish_input();
+            },
+            async readBatch(maxRecords) {
+              const batch = open().read_batch(maxRecords);
+              if (batch === undefined) return null;
+              try {
+                return {
+                  count: batch.count,
+                  nameData: batch.name_data,
+                  nameOffsets: batch.name_offsets,
+                  descriptionData: batch.description_data,
+                  descriptionOffsets: batch.description_offsets,
+                  sequenceData: batch.sequence_data,
+                  sequenceOffsets: batch.sequence_offsets,
+                  qualityData: batch.quality_data,
+                  qualityOffsets: batch.quality_offsets,
+                };
+              } finally {
+                batch.free();
+              }
+            },
+            async close() {
+              const active = sorter;
+              sorter = undefined;
+              active?.free();
+            },
+          };
+        },
+        catch: (e) =>
+          new BackendUnavailableError({
+            method: "createFastqSequenceSorter",
+            message: e instanceof Error ? e.message : String(e),
+          }),
+      }),
   });
 }
 

@@ -298,7 +298,12 @@ interface NativeFastqSequenceSorter {
 
 interface NativeFastqSequenceSorterModule {
   FastqSequenceSorter: {
-    create(order: string, memoryBudget: number, tempDir?: string | null): NativeFastqSequenceSorter;
+    create(
+      config: Omit<FastqSequenceSortOptions, "format" | "mode"> & {
+        memory: boolean;
+        fasta: boolean;
+      }
+    ): NativeFastqSequenceSorter;
   };
 }
 
@@ -787,14 +792,22 @@ function buildFromKernel(
       fastqSequenceSorterMod === undefined
         ? unavailable("createFastqSequenceSorter")
         : Effect.try({
-            try: () =>
-              wrapFastqSequenceSorter(
-                fastqSequenceSorterMod.FastqSequenceSorter.create(
-                  options.order,
-                  options.memoryBudget,
-                  options.tempDir
-                )
-              ),
+            try: () => {
+              const memory =
+                options.mode === "memory" ||
+                (options.mode === undefined && options.format === "fasta");
+              return wrapFastqSequenceSorter(
+                fastqSequenceSorterMod.FastqSequenceSorter.create({
+                  order: options.order,
+                  memoryBudget: options.memoryBudget,
+                  tempDir: options.tempDir,
+                  dedup: options.dedup,
+                  memory,
+                  fasta: options.format === "fasta",
+                  by: options.by,
+                })
+              );
+            },
             catch: (e) => classifyEngineError("createFastqSequenceSorter", e),
           }),
   });

@@ -15,7 +15,8 @@ use std::{
 use genotype_engine::{
     fastq::FastqBatch as EngineBatch,
     sequence_sort::{
-        FastqSequenceSortOptions, FastqSequenceSorter as EngineSorter, SeqRecordArena,
+        DedupBy, FastqSequenceSortOptions, FastqSequenceSorter as EngineSorter,
+        MemorySequenceSorter, RawSortBy, SeqRecordArena, SortFormat,
     },
     EngineError,
 };
@@ -203,19 +204,30 @@ pub struct FastqSequenceSorter {
     worker: Arc<Worker>,
 }
 
+#[napi(object)]
+pub struct FastqSequenceSorterConfig {
+    pub order: String,
+    pub memory_budget: Option<u32>,
+    pub temp_dir: Option<String>,
+    pub dedup: Option<String>,
+    pub memory: bool,
+    pub fasta: bool,
+    pub by: Option<String>,
+}
+
 #[napi]
 impl FastqSequenceSorter {
     #[napi(factory)]
-    #[allow(
-        clippy::needless_pass_by_value,
-        reason = "NAPI decodes JS strings as owned Strings"
-    )]
-    pub fn create(
-        env: Env,
-        order: String,
-        memory_budget: u32,
-        temp_dir: Option<String>,
-    ) -> napi::Result<Self> {
+    pub fn create(env: Env, config: FastqSequenceSorterConfig) -> napi::Result<Self> {
+        let FastqSequenceSorterConfig {
+            order,
+            memory_budget,
+            temp_dir,
+            dedup,
+            memory,
+            fasta,
+            by,
+        } = config;
         let descending = match order.as_str() {
             "asc" => false,
             "desc" => true,
@@ -225,10 +237,32 @@ impl FastqSequenceSorter {
                 )))
             }
         };
+        let format = if fasta {
+            SortFormat::Fasta
+        } else {
+            SortFormat::Fastq
+        };
+        if format == SortFormat::Fasta && !memory {
+            return Err(Error::from_reason(
+                "[validation] external sorting does not support FASTA",
+            ));
+        }
+        if memory && (memory_budget.is_some() || temp_dir.is_some()) {
+            return Err(Error::from_reason(
+                "[validation] memory sorting does not accept external spill settings",
+            ));
+        }
         let options = FastqSequenceSortOptions {
             descending,
-            memory_budget: memory_budget as usize,
+            by: RawSortBy::parse(by.as_deref().unwrap_or("sequence"))
+                .map_err(|error| napi_error(&error))?,
+            memory_budget: memory_budget.unwrap_or(1024 * 1024 * 1024) as usize,
             temp_dir: temp_dir.map(PathBuf::from),
+            dedup: dedup
+                .as_deref()
+                .map(DedupBy::parse)
+                .transpose()
+                .map_err(|error| napi_error(&error))?,
         };
         let worker = Arc::new(Worker::default());
         register_worker(&env, &worker)?;
@@ -236,7 +270,11 @@ impl FastqSequenceSorter {
         thread::Builder::new()
             .name("genotype-fastq-sort".into())
             .spawn(move || {
-                let result = run(&backing, options);
+                let result = if memory {
+                    run_memory(&backing, format, &options)
+                } else {
+                    run(&backing, options)
+                };
                 backing.finish(result);
             })
             .map_err(|error| Error::from_reason(error.to_string()))?;
@@ -382,13 +420,7 @@ fn run(
     let mut limit = 0;
     let mut bytes = 16usize;
     sorter.finish_input(
-        || {
-            let mut state = worker.lock();
-            state.ready = true;
-            state.input_storage = None;
-            drop(state);
-            worker.publish(None)
-        },
+        || begin_output(worker),
         |fields| {
             worker.check_open()?;
             let extra = fields
@@ -419,6 +451,39 @@ fn run(
         },
     )?;
     Ok((batch.count != 0).then_some(batch))
+}
+
+fn begin_output(worker: &Worker) -> Result<(), EngineError> {
+    let mut state = worker.lock();
+    state.ready = true;
+    state.input_storage = None;
+    drop(state);
+    worker.publish(None)
+}
+
+fn run_memory(
+    worker: &Worker,
+    format: SortFormat,
+    options: &FastqSequenceSortOptions,
+) -> Result<Option<EngineBatch>, EngineError> {
+    let mut sorter =
+        MemorySequenceSorter::new(format, options.by, options.descending, options.dedup);
+    loop {
+        match worker.receive()? {
+            Command::Push(batch) => {
+                sorter.push_batch(batch)?;
+                worker.publish(None)?;
+            }
+            Command::Finish => {
+                sorter.finish_input()?;
+                begin_output(worker)?;
+            }
+            Command::Read(limit) => match sorter.read_batch(limit)? {
+                Some(batch) => worker.publish(Some(batch))?,
+                None => return Ok(None),
+            },
+        }
+    }
 }
 
 fn empty_batch() -> EngineBatch {

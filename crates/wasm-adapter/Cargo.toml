@@ -11,7 +11,7 @@ wasm-opt = false
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-genotype-engine = { path = "../engine", features = ["wasm-simd"] }
+genotype-engine = { path = "../engine", features = ["wasm-simd", "sequence-sort"] }
 wasm-bindgen = "0.2"
 
 [lints]

@@ -301,12 +301,13 @@ describe("SequenceSorter", () => {
       async function* largeDataset(): AsyncGenerator<AbstractSequence> {
         for (let i = 0; i < 100; i++) {
           const sequence = "ATCG".repeat(25); // 100 chars each
-          yield seq(`seq${i.toString().padStart(3, "0")}`, sequence);
+          yield fastq(`seq${i.toString().padStart(3, "0")}`, sequence, "I".repeat(sequence.length));
         }
       }
 
       const sorter = new SequenceSorter({
         by: "id",
+        mode: "external",
         tempDir,
         memoryBudget: 1000, // Small budget to force external sorting
       });
@@ -396,7 +397,7 @@ describe("SequenceSorter", () => {
     test("convenience functions accept all options", async () => {
       const sorted = await sortSequences(createAsyncSequences(), {
         by: "id",
-        unique: true,
+        dedup: "id",
       });
 
       expect(sorted).toHaveLength(5); // All kept - different IDs

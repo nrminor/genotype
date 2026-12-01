@@ -61,8 +61,8 @@ describe("SequenceSorter", () => {
   }
 
   describe("Basic Sorting", () => {
-    test("sorts by length (default)", async () => {
-      const sorter = new SequenceSorter();
+    test("sorts by length descending", async () => {
+      const sorter = new SequenceSorter({ by: "length", order: "desc" });
       const sorted: AbstractSequence[] = [];
 
       for await (const record of sorter.sort(createAsyncSequences())) {
@@ -143,83 +143,39 @@ describe("SequenceSorter", () => {
       expect(sorted[sorted.length - 1]!.id).toBe("read2"); // Lowest quality
     });
 
-    test("handles mixed FASTA/FASTQ gracefully", async () => {
+    test("rejects mixed formats in mean-quality sorting", async () => {
       async function* mixedSequences(): AsyncGenerator<AbstractSequence> {
-        yield sequences[0]!;
         yield fastqSequences[0]!;
-        yield sequences[1]!;
+        yield sequences[0]!;
       }
-
       const sorter = new SequenceSorter({ by: "quality", order: "desc" });
-      const sorted: AbstractSequence[] = [];
-
-      for await (const record of sorter.sort(mixedSequences())) {
-        sorted.push(record);
-      }
-
-      expect(sorted).toHaveLength(3);
-      // FASTQ with quality should sort higher than FASTA (quality = 0)
-      expect(sorted[0]!.id).toBe("read1");
-    });
-  });
-
-  describe("Custom Sorting", () => {
-    test("accepts custom comparison function", async () => {
-      const customSort = (a: AbstractSequence, b: AbstractSequence) => {
-        // Sort by sequence content alphabetically
-        return a.sequence.localeCompare(b.sequence);
-      };
-
-      const sorter = new SequenceSorter({ by: customSort });
-      const sorted: AbstractSequence[] = [];
-
-      for await (const record of sorter.sort(createAsyncSequences())) {
-        sorted.push(record);
-      }
-
-      expect(sorted[0]!.id).toBe("seq3"); // AAAA comes first alphabetically
+      await expect(sorter.sort(mixedSequences()).next()).rejects.toThrow(
+        /expected fastq, got fasta/
+      );
     });
   });
 
   describe("Deduplication", () => {
-    test("removes duplicates when unique option is set", async () => {
-      const sorter = new SequenceSorter({
-        by: "length",
-        order: "desc",
-        unique: true,
-      });
-
-      const sorted: AbstractSequence[] = [];
-      for await (const record of sorter.sort(createAsyncSequences())) {
-        sorted.push(record);
-      }
-
-      // seq5 has same sequence as seq1 but different ID, so both are kept
-      // Deduplication uses ID:sequence as key
-      expect(sorted).toHaveLength(5);
-      expect(sorted.find((s) => s.id === "seq5")).toBeDefined();
+    test("rejects the old global unique option rather than treating it as adjacent dedup", async () => {
+      const legacy = { by: "length", order: "desc", unique: true } as const;
+      expect(() => new SequenceSorter(legacy)).toThrow(/unique.*adjacent dedup/);
     });
 
-    test("deduplication uses both ID and sequence as key", async () => {
-      const testSeqs: AbstractSequence[] = [
-        seq("a", "ATCG"),
-        seq("b", "ATCG"), // Same sequence, different ID
-        seq("a", "GCTA"), // Same ID, different sequence
-      ];
+    test("keeps duplicate records unless dedup is explicitly requested", async () => {
+      const testSeqs: AbstractSequence[] = [seq("a", "ATCG"), seq("a", "ATCG"), seq("b", "GCTA")];
 
       async function* testStream(): AsyncGenerator<AbstractSequence> {
         for (const s of testSeqs) yield s;
       }
 
-      const sorter = new SequenceSorter({ unique: true });
+      const sorter = new SequenceSorter();
       const sorted: AbstractSequence[] = [];
 
       for await (const record of sorter.sort(testStream())) {
         sorted.push(record);
       }
 
-      // All three should be kept as they have unique ID:sequence combinations
-      expect(sorted).toHaveLength(3);
+      expect(sorted.map((s) => s.id)).toEqual(["a", "a", "b"]);
     });
   });
 
@@ -235,17 +191,23 @@ describe("SequenceSorter", () => {
 
     test("sortInMemory with deduplication", async () => {
       const sorter = new SequenceSorter({
-        by: "length",
-        order: "desc",
-        unique: true,
+        by: "sequence",
+        dedup: "sequence",
       });
 
       const sorted = await sorter.sortInMemory(createAsyncSequences());
-      expect(sorted).toHaveLength(5); // All kept - different IDs mean not duplicates
+      expect(sorted).toHaveLength(4);
     });
   });
 
   describe("Top-N Selection", () => {
+    test("bounded selection keeps its longest-first default", async () => {
+      const direct = new SequenceSorter({ by: "length" });
+      const iterator = direct.getTopN(createAsyncSequences(), 1);
+      expect((await iterator.next()).value?.id).toBe("seq2");
+      expect((await getTopSequences(createAsyncSequences(), 1))[0]?.id).toBe("seq2");
+    });
+
     test("getTopN returns only N sequences", async () => {
       const sorter = new SequenceSorter({ by: "length", order: "desc" });
       const top3: AbstractSequence[] = [];
@@ -326,8 +288,8 @@ describe("SequenceSorter", () => {
     });
   });
 
-  describe("Serialization/Deserialization", () => {
-    test("correctly serializes FASTA sequences", async () => {
+  describe("Preserves record fields", () => {
+    test("preserves FASTA sequences", async () => {
       const sorter = new SequenceSorter();
       const sorted: AbstractSequence[] = [];
 
@@ -341,7 +303,7 @@ describe("SequenceSorter", () => {
       expect(seq1?.description).toBe("Short sequence");
     });
 
-    test("correctly serializes FASTQ sequences", async () => {
+    test("preserves FASTQ sequences", async () => {
       const sorter = new SequenceSorter({ by: "quality", order: "desc" });
       const sorted: FastqSequence[] = [];
 
@@ -352,26 +314,6 @@ describe("SequenceSorter", () => {
       // Check that quality scores are preserved
       expect(sorted[0]!.quality).toEqualSequence("IIIIIIII");
       expect(sorted[0]!.qualityEncoding).toBe("phred33");
-    });
-
-    test("handles malformed data gracefully", async () => {
-      // This tests the fallback in deserializeSequence
-      const sorter = new SequenceSorter();
-
-      // Simulate a corrupted serialization by directly testing internal methods
-      // This would normally happen if temp files get corrupted
-      async function* corruptedStream(): AsyncGenerator<AbstractSequence> {
-        yield seq("good", "ATCG");
-        // The deserializer should handle this gracefully
-      }
-
-      const sorted: AbstractSequence[] = [];
-      for await (const s of sorter.sort(corruptedStream())) {
-        sorted.push(s);
-      }
-
-      expect(sorted).toHaveLength(1);
-      expect(sorted[0]!.id).toBe("good");
     });
   });
 
@@ -406,6 +348,12 @@ describe("SequenceSorter", () => {
   });
 
   describe("Edge Cases", () => {
+    test("validates named options even when the source is empty", async () => {
+      async function* empty() {}
+      const typo = { by: "length", mdoe: "memory" } as const;
+      await expect(sortSequences(empty(), typo)).rejects.toThrow(/mdoe/);
+    });
+
     test("handles empty stream", async () => {
       async function* emptyStream(): AsyncGenerator<AbstractSequence> {
         // Yield nothing

@@ -536,7 +536,8 @@ function buildFromModule(wasm: WasmModule) {
           if (
             options.mode === "external" ||
             options.tempDir !== undefined ||
-            options.memoryBudget !== undefined
+            options.memoryBudget !== undefined ||
+            options.codec !== undefined
           ) {
             throw new Error(
               "the WASM sorter only supports memory sorting without external spill settings"
@@ -546,7 +547,8 @@ function buildFromModule(wasm: WasmModule) {
             options.format === "fasta",
             options.order === "desc",
             options.dedup,
-            options.by ?? "sequence"
+            options.by ?? "sequence",
+            options.qualityEncoding ?? "phred33"
           );
           const open = () => {
             if (!sorter) throw new Error("sequence sorter is closed");

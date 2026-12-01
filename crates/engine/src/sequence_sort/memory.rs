@@ -2,17 +2,19 @@
 
 use std::{
     cell::RefCell,
+    convert::Infallible,
     future::{poll_fn, Future},
     pin::Pin,
     rc::Rc,
     task::{Context, Poll, Waker},
 };
 
-use spillover_bio::{InMemoryBuilder, SeqRecordArena};
+use spillover::sorter::{BufferError, ChunkBuffer, StageInput};
+use spillover_bio::{InMemoryBuilder, SeqRecordArena, SeqRecordView};
 
 use super::{
-    output_fields, sort_error, visit_input, AdjacentRecords, DedupBy, RawOrder, RawSortBy,
-    SortFormat,
+    output_fields, packed, score::ScoreOrder, sort_error, visit_input, AdjacentRecords, DedupBy,
+    NameMode, RawOrder, SortBy, SortFormat,
 };
 use crate::{fastq::FastqBatch, EngineError};
 
@@ -53,26 +55,24 @@ pub struct MemorySequenceSorter {
 }
 
 impl MemorySequenceSorter {
-    /// Create an accepting exact sorter. Descending reverses sequence and quality order.
-    #[must_use]
+    /// Create an accepting in-memory sorter with a format and order.
+    ///
+    /// # Errors
+    /// The selected order requires fields the format does not carry.
     pub fn new(
         format: SortFormat,
-        by: RawSortBy,
+        by: SortBy,
         descending: bool,
         dedup: Option<DedupBy>,
-    ) -> Self {
+    ) -> Result<Self, EngineError> {
+        by.validate_format(format)?;
         let exchange = Rc::new(RefCell::new(Exchange::default()));
-        let traversal = Box::pin(run(
-            Rc::clone(&exchange),
-            format,
-            RawOrder { by, descending },
-            dedup,
-        ));
-        Self {
+        let traversal = Box::pin(run(Rc::clone(&exchange), format, by, descending, dedup));
+        Ok(Self {
             traversal: Some(traversal),
             exchange,
             phase: Phase::Input,
-        }
+        })
     }
 
     /// Admit a packed FASTQ batch.
@@ -162,20 +162,19 @@ async fn next_command(exchange: &RefCell<Exchange>) -> Command {
 async fn run(
     exchange: Rc<RefCell<Exchange>>,
     format: SortFormat,
-    order: RawOrder,
+    by: SortBy,
+    descending: bool,
     dedup: Option<DedupBy>,
 ) -> Result<Option<FastqBatch>, EngineError> {
     let mut arena = SeqRecordArena::new();
-    let mut sorter = InMemoryBuilder::new()
-        .sort_by(order)
-        .arena(&mut arena)
-        .build();
     let mut header = Vec::new();
     loop {
         match next_command(&exchange).await {
             Command::Push(batch) => {
-                visit_input(&batch, format, &mut header, |row| {
-                    sorter.push(&row).map_err(sort_error)
+                visit_input(&batch, format, NameMode::Raw, &mut header, |row| {
+                    arena
+                        .insert(&row, |_, _| Ok::<(), BufferError>(()))
+                        .map_err(sort_error)
                 })?;
             }
             Command::Finish => break,
@@ -183,23 +182,62 @@ async fn run(
         }
     }
     drop(header);
+    let records = (&mut arena).items();
+    match by {
+        SortBy::Raw(by) => {
+            let output = InMemoryBuilder::new()
+                .sort_by(RawOrder {
+                    by,
+                    descending,
+                    names: NameMode::Raw,
+                })
+                .build_from(records)
+                .finish()
+                .map(infallible);
+            drain(&exchange, output, dedup).await
+        }
+        SortBy::Scored(by) => {
+            let order = ScoreOrder { descending, by };
+            let scored = records
+                .into_iter()
+                .map(|row| (order.score(&row), row))
+                .collect();
+            let output = spillover::InMemoryBuilder::new()
+                .sort_by(order)
+                .build_from(scored)
+                .finish()
+                .map(|row| infallible(row).1);
+            drain(&exchange, output, dedup).await
+        }
+        SortBy::Illumina => drain(&exchange, packed::sort::<38>(records, descending), dedup).await,
+        SortBy::PairedEnd => drain(&exchange, packed::sort::<64>(records, descending), dedup).await,
+        SortBy::LongRead => drain(&exchange, packed::sort::<128>(records, descending), dedup).await,
+    }
+}
+
+fn infallible<T>(result: Result<T, Infallible>) -> T {
+    match result {
+        Ok(row) => row,
+        Err(never) => match never {},
+    }
+}
+
+async fn drain<'a>(
+    exchange: &RefCell<Exchange>,
+    records: impl Iterator<Item = SeqRecordView<'a>>,
+    dedup: Option<DedupBy>,
+) -> Result<Option<FastqBatch>, EngineError> {
     let mut dedup = dedup.map(AdjacentRecords::new);
-    let mut records = sorter
-        .finish()
-        .map(|result| match result {
-            Ok(row) => row,
-            Err(never) => match never {},
-        })
-        .peekable();
+    let mut records = records.peekable();
 
     loop {
-        let Command::Read(limit) = next_command(&exchange).await else {
+        let Command::Read(limit) = next_command(exchange).await else {
             return Err(invalid("input has already finished"));
         };
-        let mut batch = empty_batch();
+        let mut batch = FastqBatch::empty();
         let mut bytes = ROW_OFFSETS_BYTES;
         while let Some(row) = records.peek() {
-            let fields = output_fields(row)?;
+            let fields = output_fields(row, NameMode::Raw)?;
             let extra = fields.iter().fold(ROW_OFFSETS_BYTES, |size, field| {
                 size.saturating_add(field.len())
             });
@@ -208,7 +246,7 @@ async fn run(
             }
             let accepted = dedup.as_mut().is_none_or(|filter| filter.accept(fields));
             if accepted {
-                append(&mut batch, fields)?;
+                batch.push_row(fields)?;
                 bytes = bytes.saturating_add(extra);
             }
             records.next();
@@ -221,40 +259,6 @@ async fn run(
         }
         exchange.borrow_mut().output = Some(batch);
     }
-}
-
-fn empty_batch() -> FastqBatch {
-    FastqBatch {
-        count: 0,
-        name_data: Vec::new(),
-        name_offsets: vec![0],
-        description_data: Vec::new(),
-        description_offsets: vec![0],
-        sequence_data: Vec::new(),
-        sequence_offsets: vec![0],
-        quality_data: Vec::new(),
-        quality_offsets: vec![0],
-    }
-}
-
-fn append(batch: &mut FastqBatch, fields: [&[u8]; 4]) -> Result<(), EngineError> {
-    let columns = [
-        (&mut batch.name_data, &mut batch.name_offsets),
-        (&mut batch.description_data, &mut batch.description_offsets),
-        (&mut batch.sequence_data, &mut batch.sequence_offsets),
-        (&mut batch.quality_data, &mut batch.quality_offsets),
-    ];
-    for ((data, offsets), field) in columns.into_iter().zip(fields) {
-        let next = data
-            .len()
-            .checked_add(field.len())
-            .and_then(|len| u32::try_from(len).ok())
-            .ok_or_else(|| invalid("output exceeds u32 offsets"))?;
-        data.extend_from_slice(field);
-        offsets.push(next);
-    }
-    batch.count += 1;
-    Ok(())
 }
 
 fn invalid(message: &str) -> EngineError {

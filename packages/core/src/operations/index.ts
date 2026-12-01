@@ -1042,12 +1042,9 @@ export class SeqOps<T extends AbstractSequence> {
   }
 
   /**
-   * Sort sequences by specified criteria
-   *
-   * High-performance sorting optimized for genomic data compression.
-   * Automatically switches between in-memory and external sorting based
-   * on dataset size. Proper sequence ordering dramatically improves
-   * compression ratios for genomic datasets.
+   * Sort a stream of FASTA or FASTQ records. The default is ascending raw
+   * sequence bytes, then raw quality bytes. Native FASTQ can spill; FASTA
+   * and the WASM backend only sort in memory.
    *
    * @param options - Sort criteria and options
    * @returns New SeqOps instance for chaining
@@ -1062,14 +1059,23 @@ export class SeqOps<T extends AbstractSequence> {
    * seqops(sequences)
    *   .sort({ by: 'gc', order: 'asc' })
    *
-   * // Custom sorting for specialized genomic criteria
-   * seqops(sequences)
-   *   .sort({ by: (a, b) => a.sequence.localeCompare(b.sequence) })
    * ```
    */
-  sort(options: SortOptions): SeqOps<T> {
+  sort(options: SortOptions = {}): SeqOps<T> {
     const processor = new SortProcessor();
     return new SeqOps<T>(processor.process(this.source, options) as AsyncIterable<T>);
+  }
+
+  /**
+   * Sort with a JavaScript comparator. Collects all records in memory and never spills.
+   */
+  sortWith(compare: (a: T, b: T) => number): SeqOps<T> {
+    async function* compareInMemory(source: AsyncIterable<T>) {
+      const records: T[] = [];
+      for await (const record of source) records.push(record);
+      yield* records.sort(compare);
+    }
+    return new SeqOps<T>(compareInMemory(this.source));
   }
 
   /**

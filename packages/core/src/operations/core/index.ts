@@ -71,13 +71,7 @@ export {
 // Memory management strategies
 export { MemoryStrategy } from "./interfaces";
 // Memory management strategies (low-level)
-export {
-  AdaptiveBuffer,
-  DefaultMemoryMonitor,
-  DiskCache,
-  ExternalSorter,
-  type MemoryMonitor,
-} from "./memory";
+export { AdaptiveBuffer, DefaultMemoryMonitor, DiskCache, type MemoryMonitor } from "./memory";
 // Pattern matching algorithms and utilities
 // Pattern matching additions (from pattern-matching.ts)
 export {

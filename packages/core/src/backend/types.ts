@@ -137,11 +137,28 @@ export interface FastqSequenceSortOptions {
   dedup?: "id" | "sequence" | "sequence-quality" | undefined;
   mode?: "memory" | "external" | undefined;
   format?: "fasta" | "fastq" | undefined;
-  by?: "sequence" | "id" | undefined;
+  by?:
+    | "sequence"
+    | "id"
+    | "length"
+    | "gc"
+    | "quality"
+    | "sequence-illumina"
+    | "sequence-paired-end"
+    | "sequence-long-read"
+    | undefined;
+  qualityEncoding?: "phred33" | "phred64" | "solexa" | undefined;
+  codec?:
+    | {
+        sequence?: "raw" | "two-bit-exact" | "two-bit-lossy-n";
+        quality?: "raw" | "binned";
+        name?: "raw" | "split" | "omitted";
+      }
+    | undefined;
 }
 
 /**
- * Stateful handle for globally sorting FASTQ records by sequence.
+ * Stateful packed FASTA/FASTQ sorter. FASTA has an empty quality column.
  */
 export interface FastqSequenceSorterHandle {
   pushBatch(batch: FastqBatch): Promise<void>;

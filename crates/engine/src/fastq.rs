@@ -32,6 +32,53 @@ pub struct FastqBatch {
     pub quality_offsets: Vec<u32>,
 }
 
+impl FastqBatch {
+    /// An empty batch with the initial offset of every column initialized.
+    #[must_use]
+    pub fn empty() -> Self {
+        Self {
+            count: 0,
+            name_data: Vec::new(),
+            name_offsets: vec![0],
+            description_data: Vec::new(),
+            description_offsets: vec![0],
+            sequence_data: Vec::new(),
+            sequence_offsets: vec![0],
+            quality_data: Vec::new(),
+            quality_offsets: vec![0],
+        }
+    }
+
+    /// Append ID, description, sequence, and quality to the packed columns.
+    ///
+    /// # Errors
+    /// An offset or the record count would exceed the batch representation.
+    pub fn push_row(&mut self, fields: [&[u8]; 4]) -> Result<(), EngineError> {
+        let too_large = || EngineError::InvalidArgument("FASTQ batch exceeds u32 offsets".into());
+        let count = self.count.checked_add(1).ok_or_else(too_large)?;
+        let columns = [
+            (&mut self.name_data, &mut self.name_offsets),
+            (&mut self.description_data, &mut self.description_offsets),
+            (&mut self.sequence_data, &mut self.sequence_offsets),
+            (&mut self.quality_data, &mut self.quality_offsets),
+        ];
+        let mut ends = [0; 4];
+        for (index, ((data, _), field)) in columns.iter().zip(fields).enumerate() {
+            ends[index] = data
+                .len()
+                .checked_add(field.len())
+                .and_then(|end| u32::try_from(end).ok())
+                .ok_or_else(too_large)?;
+        }
+        for (((data, offsets), field), end) in columns.into_iter().zip(fields).zip(ends) {
+            data.extend_from_slice(field);
+            offsets.push(end);
+        }
+        self.count = count;
+        Ok(())
+    }
+}
+
 enum ReaderInner {
     Plain(fastq::io::Reader<BufReader<File>>),
     Gzip(fastq::io::Reader<BufReader<GzDecoder<File>>>),

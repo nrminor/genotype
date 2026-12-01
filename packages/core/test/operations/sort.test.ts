@@ -61,6 +61,116 @@ describe("SortProcessor", () => {
   });
 
   describe("native exact FASTQ sorting", () => {
+    test.each([
+      { by: "gc", order: "asc", groups: [0, 3, 2, 1] },
+      { by: "gc", order: "desc", groups: [1, 2, 3, 0] },
+      { by: "quality", order: "asc", groups: [2, 3, 0, 1] },
+      { by: "quality", order: "desc", groups: [1, 0, 3, 2] },
+    ] as const)(
+      "preserves $by scores and payloads through intermediate merges ($order)",
+      async ({ by, order, groups }) => {
+        const dir = await mkdtemp(join(tmpdir(), "genotype-sort-merge-"));
+        const sorter = await backend.createFastqSequenceSorter({
+          by,
+          order,
+          memoryBudget: 1,
+          tempDir: dir,
+        });
+        const fixture = [
+          ["A", "@"],
+          ["CC", "II"],
+          ["GGT", "!!!"],
+          ["sAAA", "####"],
+        ] as const;
+        try {
+          for (let i = 0; i < 132; i++) {
+            const [sequence, quality] = fixture[i % 4]!;
+            await sorter.pushBatch(packFastqBatch([createFastq(`row-${i}`, sequence, quality)]));
+          }
+          // Spillover v1's default final fan-in is 128. Witness more runs before finishing.
+          expect((await readdir(dir)).length).toBeGreaterThan(128);
+          await sorter.finishInput();
+
+          const seen = new Set<string>();
+          const observed: number[] = [];
+          const decoder = new TextDecoder();
+          for (;;) {
+            const batch = await sorter.readBatch(1);
+            if (batch === null) break;
+            const id = decoder.decode(batch.nameData);
+            const group = Number(id.slice(4)) % 4;
+            const [sequence, quality] = fixture[group]!;
+            expect(decoder.decode(batch.sequenceData)).toBe(sequence);
+            expect(decoder.decode(batch.qualityData)).toBe(quality);
+            observed.push(group);
+            seen.add(id);
+          }
+          expect(observed).toEqual(groups.flatMap((group) => new Array<number>(33).fill(group)));
+          expect(seen.size).toBe(132);
+          expect(await readdir(dir)).toEqual([]);
+        } finally {
+          await sorter.close();
+          await rm(dir, { recursive: true, force: true });
+        }
+      }
+    );
+
+    test("omitted names deduplicate by the decoded empty ID", async () => {
+      const sorted = await seqops(
+        toAsyncIterable([createFastq("first", "A", "I"), createFastq("second", "C", "I")])
+      )
+        .sort({ by: "sequence", memoryBudget: 1, codec: { name: "omitted" }, dedup: "id" })
+        .collect();
+      expect(sorted.map((row) => [row.id, row.sequence.toString()])).toEqual([["", "A"]]);
+    });
+
+    test("packed spill codecs normalize bases, bin qualities, and preserve split names", async () => {
+      const record = createFastqRecord({
+        id: "run\t1",
+        description: "  description with spaces ",
+        sequence: "tS",
+        quality: "@@",
+        qualityEncoding: "phred33",
+      });
+      const sorted = await seqops(toAsyncIterable([record, createFastq("a", "A", "!")]))
+        .sort({
+          by: "sequence-illumina",
+          memoryBudget: 1,
+          codec: { sequence: "two-bit-lossy-n", quality: "binned", name: "split" },
+        })
+        .collect();
+      expect(
+        sorted.map(({ id, description, sequence, quality }) => [
+          id,
+          description,
+          sequence.toString(),
+          quality.toString(),
+        ])
+      ).toEqual([
+        ["a", undefined, "A", "!"],
+        ["run\t1", "  description with spaces ", "TN", "BB"],
+      ]);
+    });
+
+    test.each([
+      [{ by: "sequence", codec: { sequence: "two-bit-exact" } }, /raw sequence/],
+      [{ by: "gc", codec: { sequence: "two-bit-lossy-n" } }, /incompatible with GC/],
+      [{ by: "quality", codec: { quality: "binned" } }, /raw quality/],
+      [{ by: "length", codec: { quality: "binned" }, qualityEncoding: "phred64" }, /Phred\+33/],
+      [{ mode: "memory", codec: { sequence: "raw" } }, /spill settings/],
+    ] as const)(
+      "rejects an incompatible order or codec before pulling input (%j)",
+      async (options, reason) => {
+        let pulled = false;
+        async function* input() {
+          pulled = true;
+          yield createFastq("unread", "A", "I");
+        }
+        await expect(seqops(input()).sort(options).collect()).rejects.toThrow(reason);
+        expect(pulled).toBe(false);
+      }
+    );
+
     test("can select the shared memory sorter for native FASTQ", async () => {
       const sorted = await seqops(
         toAsyncIterable([
@@ -200,15 +310,49 @@ describe("SortProcessor", () => {
       ]);
     });
 
-    test("rejects invalid offsets and makes the failed sorter terminal", async () => {
-      const sorter = await backend.createFastqSequenceSorter({ order: "asc", memoryBudget: 1 });
+    test("drops existing runs on invalid offsets and makes the sorter terminal", async () => {
+      const dir = await mkdtemp(join(tmpdir(), "genotype-sort-error-"));
+      const sorter = await backend.createFastqSequenceSorter({
+        order: "asc",
+        memoryBudget: 1,
+        tempDir: dir,
+      });
+      const valid = packFastqBatch([createFastq("valid", "C", "I")]);
       const batch = packFastqBatch([createFastq("record", "A", "I")]);
       batch.sequenceOffsets[1] = 2;
       try {
+        await sorter.pushBatch(valid);
+        await sorter.pushBatch(valid);
+        expect(await readdir(dir)).not.toHaveLength(0);
         await expect(sorter.pushBatch(batch)).rejects.toThrow(/offset/i);
+        expect(await readdir(dir)).toEqual([]);
+        await expect(sorter.pushBatch(valid)).rejects.toThrow(/offset/i);
         await expect(sorter.finishInput()).rejects.toThrow(/offset/i);
+        await expect(sorter.readBatch(1)).rejects.toThrow(/offset/i);
+        await Promise.all([sorter.close(), sorter.close()]);
       } finally {
         await sorter.close();
+        await rm(dir, { recursive: true, force: true });
+      }
+    });
+
+    test("preserves the cause when a spill cannot create its run file", async () => {
+      const dir = await mkdtemp(join(tmpdir(), "genotype-sort-io-"));
+      const sorter = await backend.createFastqSequenceSorter({
+        order: "asc",
+        memoryBudget: 1,
+        tempDir: join(dir, "missing"),
+      });
+      const batch = packFastqBatch([createFastq("record", "A", "I")]);
+      try {
+        const spill = async () => {
+          await sorter.pushBatch(batch);
+          await sorter.finishInput();
+        };
+        await expect(spill()).rejects.toMatchObject({ cause: expect.any(Error) });
+      } finally {
+        await sorter.close();
+        await rm(dir, { recursive: true, force: true });
       }
     });
 
@@ -376,61 +520,31 @@ describe("SortProcessor", () => {
       // Test that ordering is reasonable (not specific tie-breaking)
     });
 
-    test("handles mixed FASTA/FASTQ sequences", async () => {
-      const mixedSequences: AbstractSequence[] = [
-        ...testSequences, // FASTA sequences (no quality)
-        ...testFastqSequences, // FASTQ sequences (with quality)
-      ];
-
-      const options: SortOptions = {
-        by: "quality",
-        order: "desc",
-        qualityEncoding: "phred33",
-      };
-
-      const results: AbstractSequence[] = [];
-      for await (const seq of processor.process(toAsyncIterable(mixedSequences), options)) {
-        results.push(seq);
-      }
-
-      // Test validates that FASTQ and FASTA can be mixed without errors
-      expect(results.length).toBeGreaterThan(0);
-      // Core implementation handles mixed sequences properly
+    test("rejects FASTA in mean-quality sorting", async () => {
+      const sorted = processor.process(toAsyncIterable(testSequences), { by: "quality" });
+      await expect(sorted[Symbol.asyncIterator]().next()).rejects.toThrow(
+        /quality sorting requires FASTQ/
+      );
     });
   });
 
   describe("custom sorting", () => {
     test("sorts with custom comparison function", async () => {
-      // Sort by sequence content alphabetically
-      const options: SortOptions = {
-        by: (a: AbstractSequence, b: AbstractSequence) => a.sequence.localeCompare(b.sequence),
-      };
-
-      const results: AbstractSequence[] = [];
-      for await (const seq of processor.process(toAsyncIterable(testSequences), options)) {
-        results.push(seq);
-      }
+      const results = await seqops(toAsyncIterable(testSequences))
+        .sortWith((a, b) => a.sequence.localeCompare(b.sequence))
+        .collect();
 
       expect(results).toHaveLength(4);
       // First sequence should be lexicographically smallest
       expect(results[0]!.sequence).toEqualSequence("ATATATAT");
     });
 
-    test("custom function works without sort field", async () => {
-      const options: SortOptions = {
-        by: (a: AbstractSequence, b: AbstractSequence) => a.id.localeCompare(b.id), // Sort by ID
-      };
-
-      const results: AbstractSequence[] = [];
-      for await (const seq of processor.process(toAsyncIterable(testSequences), options)) {
-        results.push(seq);
-      }
-
-      // Should be sorted by ID
-      expect(results[0]!.id).toBe("seq_alpha");
-      expect(results[1]!.id).toBe("seq_beta");
-      expect(results[2]!.id).toBe("seq_delta");
-      expect(results[3]!.id).toBe("seq_gamma");
+    test("directs old comparator options to sortWith", async () => {
+      const legacy = {
+        by: (a: AbstractSequence, b: AbstractSequence) => a.id.localeCompare(b.id),
+      } as unknown as SortOptions;
+      const output = processor.process(toAsyncIterable(testSequences), legacy);
+      await expect(output[Symbol.asyncIterator]().next()).rejects.toThrow(/sortWith/);
     });
   });
 

@@ -16,7 +16,7 @@ use genotype_engine::{
     fastq::FastqBatch as EngineBatch,
     sequence_sort::{
         DedupBy, FastqSequenceSortOptions, FastqSequenceSorter as EngineSorter,
-        MemorySequenceSorter, RawSortBy, SeqRecordArena, SortFormat,
+        MemorySequenceSorter, RunCodecs, SeqRecordArena, SortBy, SortFormat,
     },
     EngineError,
 };
@@ -205,6 +205,13 @@ pub struct FastqSequenceSorter {
 }
 
 #[napi(object)]
+pub struct FastqRunCodecConfig {
+    pub sequence: Option<String>,
+    pub quality: Option<String>,
+    pub name: Option<String>,
+}
+
+#[napi(object)]
 pub struct FastqSequenceSorterConfig {
     pub order: String,
     pub memory_budget: Option<u32>,
@@ -213,6 +220,8 @@ pub struct FastqSequenceSorterConfig {
     pub memory: bool,
     pub fasta: bool,
     pub by: Option<String>,
+    pub quality_encoding: Option<String>,
+    pub codec: Option<FastqRunCodecConfig>,
 }
 
 #[napi]
@@ -227,6 +236,8 @@ impl FastqSequenceSorter {
             memory,
             fasta,
             by,
+            quality_encoding,
+            codec,
         } = config;
         let descending = match order.as_str() {
             "asc" => false,
@@ -247,15 +258,32 @@ impl FastqSequenceSorter {
                 "[validation] external sorting does not support FASTA",
             ));
         }
-        if memory && (memory_budget.is_some() || temp_dir.is_some()) {
+        if memory && (memory_budget.is_some() || temp_dir.is_some() || codec.is_some()) {
             return Err(Error::from_reason(
                 "[validation] memory sorting does not accept external spill settings",
             ));
         }
+        let encoding = quality_encoding.as_deref().unwrap_or("phred33");
+        let by = SortBy::parse(by.as_deref().unwrap_or("sequence"), encoding)
+            .map_err(|error| napi_error(&error))?;
+        by.validate_format(format)
+            .map_err(|error| napi_error(&error))?;
+        let codecs = if let Some(codec) = codec {
+            RunCodecs::parse(
+                codec.sequence.as_deref().unwrap_or("raw"),
+                codec.quality.as_deref().unwrap_or("raw"),
+                codec.name.as_deref().unwrap_or("raw"),
+                by,
+                encoding,
+            )
+            .map_err(|error| napi_error(&error))?
+        } else {
+            RunCodecs::default()
+        };
         let options = FastqSequenceSortOptions {
             descending,
-            by: RawSortBy::parse(by.as_deref().unwrap_or("sequence"))
-                .map_err(|error| napi_error(&error))?,
+            by,
+            codecs,
             memory_budget: memory_budget.unwrap_or(1024 * 1024 * 1024) as usize,
             temp_dir: temp_dir.map(PathBuf::from),
             dedup: dedup
@@ -300,7 +328,10 @@ impl FastqSequenceSorter {
         count: u32,
     ) -> napi::Result<Object<'env>> {
         self.submit(env, false, |state| {
-            let mut batch = state.input_storage.take().unwrap_or_else(empty_batch);
+            let mut batch = state
+                .input_storage
+                .take()
+                .unwrap_or_else(EngineBatch::empty);
             batch.count = count;
             for (dest, source) in [
                 (&mut batch.name_data, name_data),
@@ -416,13 +447,13 @@ fn run(
         }
     }
 
-    let mut batch = empty_batch();
+    let mut batch = EngineBatch::empty();
     let mut limit = 0;
     let mut bytes = 16usize;
     sorter.finish_input(
         || begin_output(worker),
+        || worker.check_open(),
         |fields| {
-            worker.check_open()?;
             let extra = fields
                 .iter()
                 .try_fold(16usize, |n, field| n.checked_add(field.len()))
@@ -430,7 +461,7 @@ fn run(
                     EngineError::InvalidArgument("sequence sort: output record too large".into())
                 })?;
             if batch.count != 0 && bytes.saturating_add(extra) > OUTPUT_BYTES {
-                worker.publish(Some(std::mem::replace(&mut batch, empty_batch())))?;
+                worker.publish(Some(std::mem::replace(&mut batch, EngineBatch::empty())))?;
                 limit = 0;
                 bytes = 16;
             }
@@ -440,10 +471,10 @@ fn run(
                 };
                 limit = records;
             }
-            append(&mut batch, fields)?;
+            batch.push_row(fields)?;
             bytes = bytes.saturating_add(extra);
             if batch.count == limit || bytes >= OUTPUT_BYTES {
-                worker.publish(Some(std::mem::replace(&mut batch, empty_batch())))?;
+                worker.publish(Some(std::mem::replace(&mut batch, EngineBatch::empty())))?;
                 limit = 0;
                 bytes = 16;
             }
@@ -467,7 +498,7 @@ fn run_memory(
     options: &FastqSequenceSortOptions,
 ) -> Result<Option<EngineBatch>, EngineError> {
     let mut sorter =
-        MemorySequenceSorter::new(format, options.by, options.descending, options.dedup);
+        MemorySequenceSorter::new(format, options.by, options.descending, options.dedup)?;
     loop {
         match worker.receive()? {
             Command::Push(batch) => {
@@ -484,42 +515,4 @@ fn run_memory(
             },
         }
     }
-}
-
-fn empty_batch() -> EngineBatch {
-    EngineBatch {
-        count: 0,
-        name_data: Vec::new(),
-        name_offsets: vec![0],
-        description_data: Vec::new(),
-        description_offsets: vec![0],
-        sequence_data: Vec::new(),
-        sequence_offsets: vec![0],
-        quality_data: Vec::new(),
-        quality_offsets: vec![0],
-    }
-}
-
-fn append(batch: &mut EngineBatch, fields: [&[u8]; 4]) -> Result<(), EngineError> {
-    for ((data, offsets), field) in [
-        (&mut batch.name_data, &mut batch.name_offsets),
-        (&mut batch.description_data, &mut batch.description_offsets),
-        (&mut batch.sequence_data, &mut batch.sequence_offsets),
-        (&mut batch.quality_data, &mut batch.quality_offsets),
-    ]
-    .into_iter()
-    .zip(fields)
-    {
-        let offset = data
-            .len()
-            .checked_add(field.len())
-            .and_then(|len| u32::try_from(len).ok())
-            .ok_or_else(|| {
-                EngineError::InvalidArgument("sequence sort: output exceeds u32 offsets".into())
-            })?;
-        data.extend_from_slice(field);
-        offsets.push(offset);
-    }
-    batch.count += 1;
-    Ok(())
 }

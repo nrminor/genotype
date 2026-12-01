@@ -90,6 +90,12 @@ export interface FastqBatch {
   qualityOffsets: Array<number>
 }
 
+export interface FastqRunCodecConfig {
+  sequence?: string
+  quality?: string
+  name?: string
+}
+
 export interface FastqSequenceSorterConfig {
   order: string
   memoryBudget?: number
@@ -98,6 +104,8 @@ export interface FastqSequenceSorterConfig {
   memory: boolean
   fasta: boolean
   by?: string
+  qualityEncoding?: string
+  codec?: FastqRunCodecConfig
 }
 
 export declare function findPatternBatch(sequences: Uint8Array, offsets: Uint32Array, pattern: Uint8Array, maxEdits: number, caseInsensitive: boolean): PatternSearchResult

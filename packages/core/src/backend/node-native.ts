@@ -805,6 +805,8 @@ function buildFromKernel(
                   memory,
                   fasta: options.format === "fasta",
                   by: options.by,
+                  qualityEncoding: options.qualityEncoding,
+                  codec: options.codec,
                 })
               );
             },

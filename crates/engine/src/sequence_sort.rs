@@ -1,55 +1,24 @@
-//! Arena-backed sorting and shared raw FASTQ field framing.
+//! Arena-backed sequence sorting and shared packed field framing.
 
+#[cfg(feature = "native-sequence-sort")]
+mod external;
 mod memory;
+mod packed;
+mod score;
 
+#[cfg(feature = "native-sequence-sort")]
+pub use external::{FastqSequenceSortOptions, FastqSequenceSorter, RunCodecs};
 pub use memory::MemorySequenceSorter;
 
-use std::cmp::Ordering;
-#[cfg(feature = "native-sequence-sort")]
-use std::path::PathBuf;
-
+use crate::{fastq::FastqBatch, validate_offsets, EngineError};
 use spillover::compare::Compare;
 use spillover::dedup::AdjacentDeduplicator;
-#[cfg(feature = "native-sequence-sort")]
-use spillover::{
-    chunk::Sequential,
-    dedup::NoDedup,
-    merge::MergeConfig,
-    sorter::{MeasuredArena, Sorter, Unkeyed},
-    SortedItemsError,
-};
 pub use spillover_bio::SeqRecordArena;
 use spillover_bio::{
     sort::{in_memory::InMemory, CompatibleWith, RecordDedup, UnkeyedSequenceOrder},
     SeqRecord, SeqRecordParts, SeqRecordView,
 };
-#[cfg(feature = "native-sequence-sort")]
-use spillover_bio::{Builder, DryIceCodec};
-
-use crate::{fastq::FastqBatch, validate_offsets, EngineError};
-
-#[cfg(feature = "native-sequence-sort")]
-type ExternalRawSorter<'a> = Sorter<
-    (),
-    RawOrder,
-    DryIceCodec,
-    (),
-    NoDedup,
-    Sequential,
-    Unkeyed,
-    MeasuredArena<'a, SeqRecordArena>,
->;
-
-/// Options for native exact sorting.
-#[cfg(feature = "native-sequence-sort")]
-#[derive(Debug)]
-pub struct FastqSequenceSortOptions {
-    pub descending: bool,
-    pub by: RawSortBy,
-    pub memory_budget: usize,
-    pub temp_dir: Option<PathBuf>,
-    pub dedup: Option<DedupBy>,
-}
+use std::cmp::Ordering;
 
 /// Compare consecutive output records by only the selected fields.
 #[derive(Debug, Clone, Copy)]
@@ -71,36 +40,85 @@ pub enum SortFormat {
 pub enum RawSortBy {
     Sequence,
     Id,
+    Length,
 }
 
-impl RawSortBy {
+/// The field or score to order by.
+#[derive(Debug, Clone, Copy)]
+pub enum SortBy {
+    Raw(RawSortBy),
+    Scored(ScoreBy),
+    Illumina,
+    PairedEnd,
+    LongRead,
+}
+
+/// A score calculated once per record.
+#[derive(Debug, Clone, Copy)]
+pub enum ScoreBy {
+    Gc,
+    /// Mean quality with the selected ASCII offset.
+    Quality(u8),
+}
+
+impl SortBy {
     /// Decode the adapter's sort order.
     ///
     /// # Errors
     /// An unknown order was supplied.
-    pub fn parse(value: &str) -> Result<Self, EngineError> {
+    pub fn parse(value: &str, quality_encoding: &str) -> Result<Self, EngineError> {
         match value {
-            "sequence" => Ok(Self::Sequence),
-            "id" => Ok(Self::Id),
+            "sequence" => Ok(Self::Raw(RawSortBy::Sequence)),
+            "id" => Ok(Self::Raw(RawSortBy::Id)),
+            "length" => Ok(Self::Raw(RawSortBy::Length)),
+            "gc" => Ok(Self::Scored(ScoreBy::Gc)),
+            "sequence-illumina" => Ok(Self::Illumina),
+            "sequence-paired-end" => Ok(Self::PairedEnd),
+            "sequence-long-read" => Ok(Self::LongRead),
+            "quality" => {
+                let offset = match quality_encoding {
+                    "phred33" => 33,
+                    "phred64" | "solexa" => 64,
+                    _ => {
+                        return Err(EngineError::InvalidArgument(format!(
+                            "unknown FASTQ encoding: {quality_encoding}"
+                        )))
+                    }
+                };
+                Ok(Self::Scored(ScoreBy::Quality(offset)))
+            }
             _ => Err(EngineError::InvalidArgument(format!(
-                "unknown raw sort order: {value}"
+                "unknown sort order: {value}"
             ))),
         }
+    }
+
+    /// # Errors
+    /// Mean-quality sorting requires FASTQ input.
+    pub fn validate_format(self, format: SortFormat) -> Result<(), EngineError> {
+        if matches!(self, Self::Scored(ScoreBy::Quality(_))) && format == SortFormat::Fasta {
+            return Err(EngineError::InvalidArgument(
+                "mean-quality sorting requires FASTQ input".into(),
+            ));
+        }
+        Ok(())
     }
 }
 
 struct RawOrder {
     by: RawSortBy,
     descending: bool,
+    names: NameMode,
 }
 
 impl<R: SeqRecordParts + ?Sized> Compare<R> for RawOrder {
     fn compare(&self, a: &R, b: &R) -> Ordering {
         let cmp = match self.by {
             RawSortBy::Sequence => UnkeyedSequenceOrder.compare(a, b),
+            RawSortBy::Length => a.sequence().len().cmp(&b.sequence().len()),
             RawSortBy::Id => {
-                let a = split_definition(a.name()).map(|fields| fields.0);
-                let b = split_definition(b.name()).map(|fields| fields.0);
+                let a = self.names.definition(a.name()).map(|fields| fields.0);
+                let b = self.names.definition(b.name()).map(|fields| fields.0);
                 a.cmp(&b)
             }
         };
@@ -113,11 +131,6 @@ impl<R: SeqRecordParts + ?Sized> Compare<R> for RawOrder {
 }
 
 impl CompatibleWith<InMemory> for RawOrder {
-    type Input = SeqRecord;
-}
-
-#[cfg(feature = "native-sequence-sort")]
-impl CompatibleWith<DryIceCodec> for RawOrder {
     type Input = SeqRecord;
 }
 
@@ -167,79 +180,10 @@ impl AdjacentRecords {
     }
 }
 
-/// An accepting sorter borrowing the arena of one sorting operation.
-#[cfg(feature = "native-sequence-sort")]
-pub struct FastqSequenceSorter<'arena> {
-    sorter: ExternalRawSorter<'arena>,
-    header: Vec<u8>,
-    dedup: Option<AdjacentRecords>,
-}
-
-#[cfg(feature = "native-sequence-sort")]
-impl<'arena> FastqSequenceSorter<'arena> {
-    /// Create an exact/raw sorter in caller-owned storage.
-    pub fn new(options: FastqSequenceSortOptions, arena: &'arena mut SeqRecordArena) -> Self {
-        let mut merge = MergeConfig::default();
-        merge.temp_dir = options.temp_dir;
-        let sorter = Builder::new()
-            .sort_by_unkeyed(RawOrder {
-                by: options.by,
-                descending: options.descending,
-            })
-            .measured_budget(options.memory_budget)
-            .merge_config(merge)
-            .arena(arena)
-            .build();
-        Self {
-            sorter,
-            header: Vec::new(),
-            dedup: options.dedup.map(AdjacentRecords::new),
-        }
-    }
-
-    /// Validate the batch, then copy borrowed record views into the arena.
-    ///
-    /// # Errors
-    /// Invalid offsets or unequal sequence and quality lengths, or a spill failure.
-    pub fn push_batch(&mut self, batch: &FastqBatch) -> Result<(), EngineError> {
-        visit_input(batch, SortFormat::Fastq, &mut self.header, |row| {
-            self.sorter.push(&row).map_err(sort_error)
-        })
-    }
-
-    /// Finish ingestion, then visit borrowed decoded fields in output order.
-    ///
-    /// `ready` runs after spill/merge initialization and before visiting output.
-    /// Field order is ID, description, sequence, quality.
-    ///
-    /// # Errors
-    /// Finalization, run decoding, or an error returned by either callback.
-    pub fn finish_input(
-        self,
-        ready: impl FnOnce() -> Result<(), EngineError>,
-        mut visit: impl FnMut([&[u8]; 4]) -> Result<(), EngineError>,
-    ) -> Result<(), EngineError> {
-        let mut dedup = self.dedup;
-        let mut visit_record = |record: &_| {
-            let fields = output_fields(record)?;
-            if dedup.as_mut().is_none_or(|filter| filter.accept(fields)) {
-                visit(fields)?;
-            }
-            Ok(())
-        };
-        let output = self.sorter.finish().map_err(sort_error)?;
-        ready()?;
-        let result = output.items().try_for_each(&mut visit_record);
-        result.map_err(|error| match error {
-            SortedItemsError::Source(error) => sort_error(error),
-            SortedItemsError::Sink(error) => error,
-        })
-    }
-}
-
-pub(super) fn visit_input(
+fn visit_input(
     batch: &FastqBatch,
     format: SortFormat,
+    names: NameMode,
     header: &mut Vec<u8>,
     mut push: impl FnMut(SeqRecordView<'_>) -> Result<(), EngineError>,
 ) -> Result<(), EngineError> {
@@ -279,22 +223,20 @@ pub(super) fn visit_input(
                 quality.len()
             )));
         }
-        let name_len = u32::try_from(name.len()).map_err(|_| {
-            EngineError::InvalidArgument("sequence sort: record name exceeds u32 length".into())
-        })?;
-        header.clear();
-        header.extend_from_slice(&name_len.to_le_bytes());
-        header.extend_from_slice(name);
-        header.extend_from_slice(description);
+        names.frame(header, name, description)?;
         push(SeqRecordView::new(header, sequence, quality))?;
     }
     Ok(())
 }
 
-pub(super) fn output_fields(record: &impl SeqRecordParts) -> Result<[&[u8]; 4], EngineError> {
-    let (id, description) = split_definition(record.name()).ok_or_else(|| {
-        EngineError::InvalidArgument("sequence sort: invalid stored definition".into())
-    })?;
+fn output_fields(record: &impl SeqRecordParts, names: NameMode) -> Result<[&[u8]; 4], EngineError> {
+    let (id, description) = if names.is_omitted() {
+        (&[][..], &[][..])
+    } else {
+        names.definition(record.name()).ok_or_else(|| {
+            EngineError::InvalidArgument("sequence sort: invalid stored definition".into())
+        })?
+    };
     Ok([id, description, record.sequence(), record.quality()])
 }
 
@@ -306,6 +248,75 @@ fn field_at<'a>(data: &'a [u8], offsets: &[u32], index: usize) -> &'a [u8] {
     let start = offsets[index] as usize;
     let end = offsets[index + 1] as usize;
     &data[start..end]
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+enum NameMode {
+    #[default]
+    Raw,
+    #[cfg(feature = "native-sequence-sort")]
+    Split,
+    #[cfg(feature = "native-sequence-sort")]
+    Omitted,
+}
+
+impl NameMode {
+    fn is_split(self) -> bool {
+        match self {
+            Self::Raw => false,
+            #[cfg(feature = "native-sequence-sort")]
+            Self::Split => true,
+            #[cfg(feature = "native-sequence-sort")]
+            Self::Omitted => false,
+        }
+    }
+
+    fn is_omitted(self) -> bool {
+        match self {
+            Self::Raw => false,
+            #[cfg(feature = "native-sequence-sort")]
+            Self::Split => false,
+            #[cfg(feature = "native-sequence-sort")]
+            Self::Omitted => true,
+        }
+    }
+
+    fn frame(self, header: &mut Vec<u8>, id: &[u8], description: &[u8]) -> Result<(), EngineError> {
+        header.clear();
+        if self.is_split() {
+            if id.contains(&b' ') {
+                return Err(EngineError::InvalidArgument(
+                    "split names require IDs without ASCII spaces".into(),
+                ));
+            }
+            header.extend_from_slice(id);
+            if !description.is_empty() {
+                header.push(b' ');
+                header.extend_from_slice(description);
+            }
+            return Ok(());
+        }
+        let len = u32::try_from(id.len()).map_err(|_| {
+            EngineError::InvalidArgument("sequence sort: record name exceeds u32 length".into())
+        })?;
+        header.extend_from_slice(&len.to_le_bytes());
+        header.extend_from_slice(id);
+        header.extend_from_slice(description);
+        Ok(())
+    }
+
+    fn definition(self, header: &[u8]) -> Option<(&[u8], &[u8])> {
+        if self.is_split() {
+            return Some(match header.iter().position(|&byte| byte == b' ') {
+                Some(split) => (&header[..split], &header[split + 1..]),
+                None => (header, &[]),
+            });
+        }
+        if self.is_omitted() && header.is_empty() {
+            return Some((&[], &[]));
+        }
+        split_definition(header)
+    }
 }
 
 fn split_definition(bytes: &[u8]) -> Option<(&[u8], &[u8])> {
@@ -340,10 +351,11 @@ mod tests {
             let mut sorter = FastqSequenceSorter::new(
                 FastqSequenceSortOptions {
                     descending,
-                    by: RawSortBy::Sequence,
+                    by: SortBy::Raw(RawSortBy::Sequence),
                     memory_budget: 1,
                     temp_dir: None,
                     dedup: None,
+                    codecs: RunCodecs::default(),
                 },
                 &mut arena,
             );
@@ -352,6 +364,7 @@ mod tests {
             sorter.push_batch(&row(b"same sequence", b"", b"C", b"I"))?;
             let mut output = Vec::new();
             sorter.finish_input(
+                || Ok(()),
                 || Ok(()),
                 |fields| {
                     output.push(fields.map(<[u8]>::to_vec));

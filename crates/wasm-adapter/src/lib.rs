@@ -564,6 +564,7 @@ impl WasmFastqSequenceSorter {
         descending: bool,
         dedup: Option<String>,
         by: &str,
+        quality_encoding: &str,
     ) -> Result<WasmFastqSequenceSorter, JsError> {
         let dedup = dedup
             .as_deref()
@@ -575,9 +576,10 @@ impl WasmFastqSequenceSorter {
         } else {
             engine::sequence_sort::SortFormat::Fastq
         };
-        let by = engine::sequence_sort::RawSortBy::parse(by).map_err(engine_err)?;
+        let by = engine::sequence_sort::SortBy::parse(by, quality_encoding).map_err(engine_err)?;
         Ok(Self {
-            inner: engine::sequence_sort::MemorySequenceSorter::new(format, by, descending, dedup),
+            inner: engine::sequence_sort::MemorySequenceSorter::new(format, by, descending, dedup)
+                .map_err(engine_err)?,
         })
     }
 

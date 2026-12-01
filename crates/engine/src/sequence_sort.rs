@@ -1,43 +1,26 @@
-//! Native FASTQ sequence sorting backed by spillover-bio.
-//!
-//! This module is intentionally narrow: it adapts `GenoType`'s existing
-//! struct-of-arrays FASTQ batch layout to spillover-bio's current owned
-//! `SeqRecord` API, then drains sorted records back into the same batch layout.
+//! Arena-backed native FASTQ sorting.
 
 use std::path::PathBuf;
 
-use dryice::{RawNameCodec, RawQualityCodec, TwoBitExactCodec};
 use spillover::{
     chunk::Sequential,
-    compare::{Natural, Reverse as ReverseCompare},
-    dedup::Identity,
-    merge::{MergeConfig, MergeError},
-    sorter::{Basic, Sorter},
+    compare::Reverse,
+    dedup::NoDedup,
+    merge::MergeConfig,
+    sorter::{MeasuredArena, Sorter, Unkeyed},
+    SortedItemsError,
 };
+pub use spillover_bio::SeqRecordArena;
 use spillover_bio::{
-    codec::DryIceCodec,
-    record::SeqRecord,
-    sort::{Builder, Reverse as ReverseOrder, SequenceQualityKey, ILLUMINA_ORDER},
+    sort::UnkeyedSequenceOrder, Builder, DryIceCodec, SeqRecordParts, SeqRecordView,
 };
 
 use crate::{fastq::FastqBatch, validate_offsets, EngineError};
 
-type SortCodec = DryIceCodec<TwoBitExactCodec, RawQualityCodec, RawNameCodec>;
-type SortError = MergeError<dryice::DryIceError>;
+type ExactSorter<'a, O> =
+    Sorter<(), O, DryIceCodec, (), NoDedup, Sequential, Unkeyed, MeasuredArena<'a, SeqRecordArena>>;
 
-type AscSorter =
-    Sorter<SeqRecord, SequenceQualityKey, SortCodec, Natural, Identity, Sequential, Basic>;
-type DescSorter = Sorter<
-    SeqRecord,
-    SequenceQualityKey,
-    SortCodec,
-    ReverseCompare<Natural>,
-    Identity,
-    Sequential,
-    Basic,
->;
-
-/// Options for the native FASTQ sequence sorter.
+/// Options for native exact sorting.
 #[derive(Debug)]
 pub struct FastqSequenceSortOptions {
     pub descending: bool,
@@ -45,268 +28,142 @@ pub struct FastqSequenceSortOptions {
     pub temp_dir: Option<PathBuf>,
 }
 
-/// Stateful FASTQ sequence sorter.
-pub struct FastqSequenceSorter {
-    state: State,
+/// An accepting sorter borrowing the arena of one sorting operation.
+pub struct FastqSequenceSorter<'arena> {
+    sorter: SorterKind<'arena>,
+    header: Vec<u8>,
 }
 
-enum State {
-    Accepting(SorterKind),
-    Draining(SortedRecords),
-    Done,
+enum SorterKind<'arena> {
+    Asc(ExactSorter<'arena, UnkeyedSequenceOrder>),
+    Desc(ExactSorter<'arena, Reverse<UnkeyedSequenceOrder>>),
 }
 
-enum SorterKind {
-    Asc(AscSorter),
-    Desc(DescSorter),
-}
-
-struct SortedRecords {
-    inner: Box<dyn Iterator<Item = Result<SeqRecord, SortError>>>,
-}
-
-impl SortedRecords {
-    fn new(records: impl Iterator<Item = Result<SeqRecord, SortError>> + 'static) -> Self {
+impl<'arena> FastqSequenceSorter<'arena> {
+    /// Create an exact/raw sorter in caller-owned storage.
+    pub fn new(options: FastqSequenceSortOptions, arena: &'arena mut SeqRecordArena) -> Self {
+        let mut merge = MergeConfig::default();
+        merge.temp_dir = options.temp_dir;
+        let builder = Builder::new()
+            .measured_budget(options.memory_budget)
+            .merge_config(merge)
+            .arena(arena);
+        let sorter = if options.descending {
+            SorterKind::Desc(
+                builder
+                    .sort_by_unkeyed(Reverse(UnkeyedSequenceOrder))
+                    .build(),
+            )
+        } else {
+            SorterKind::Asc(builder.sort_by_sequence_exact().build())
+        };
         Self {
-            inner: Box::new(records),
+            sorter,
+            header: Vec::new(),
         }
     }
 
-    fn next_record(&mut self) -> Result<Option<SeqRecord>, EngineError> {
-        self.inner.next().transpose().map_err(sort_err)
-    }
-}
-
-impl FastqSequenceSorter {
-    /// Create a new native FASTQ sequence sorter.
-    pub fn new(options: FastqSequenceSortOptions) -> Self {
-        let codec = DryIceCodec::new().two_bit_exact();
-        let mut merge = MergeConfig::default();
-        merge.temp_dir = options.temp_dir;
-
-        let state = if options.descending {
-            State::Accepting(SorterKind::Desc(
-                Builder::new()
-                    .sort_by_unkeyed(ReverseOrder(ILLUMINA_ORDER.unkeyed()))
-                    .codec(codec)
-                    .measured_budget(options.memory_budget)
-                    .merge_config(merge)
-                    .sort_with_sequential()
-                    .build(),
-            ))
-        } else {
-            State::Accepting(SorterKind::Asc(
-                Builder::new()
-                    .sort_by_unkeyed(ILLUMINA_ORDER.unkeyed())
-                    .codec(codec)
-                    .measured_budget(options.memory_budget)
-                    .merge_config(merge)
-                    .sort_with_sequential()
-                    .build(),
-            ))
-        };
-
-        Self { state }
-    }
-
-    /// Push a FASTQ batch into the sorter.
+    /// Validate the batch, then copy borrowed record views into the arena.
     ///
     /// # Errors
-    ///
-    /// Returns an error if the batch offsets are invalid, sequence and quality
-    /// lengths differ, or the sorter fails while spilling records.
-    #[allow(clippy::too_many_arguments)]
-    pub fn push_batch(
-        &mut self,
-        name_data: &[u8],
-        name_offsets: &[u32],
-        description_data: &[u8],
-        description_offsets: &[u32],
-        sequence_data: &[u8],
-        sequence_offsets: &[u32],
-        quality_data: &[u8],
-        quality_offsets: &[u32],
-        count: u32,
-    ) -> Result<(), EngineError> {
-        validate_batch(
-            name_data,
-            name_offsets,
-            description_data,
-            description_offsets,
-            sequence_data,
-            sequence_offsets,
-            quality_data,
-            quality_offsets,
-            count,
-        )?;
-
-        for index in 0..count as usize {
-            let name = field_at(name_data, name_offsets, index);
-            let description = field_at(description_data, description_offsets, index);
-            let sequence = field_at(sequence_data, sequence_offsets, index);
-            let quality = field_at(quality_data, quality_offsets, index);
-
+    /// Invalid offsets or unequal sequence and quality lengths, or a spill failure.
+    pub fn push_batch(&mut self, batch: &FastqBatch) -> Result<(), EngineError> {
+        let columns = [
+            (&batch.name_data, &batch.name_offsets),
+            (&batch.description_data, &batch.description_offsets),
+            (&batch.sequence_data, &batch.sequence_offsets),
+            (&batch.quality_data, &batch.quality_offsets),
+        ];
+        let count = batch.count as usize;
+        let expected = count.checked_add(1).ok_or_else(|| {
+            EngineError::InvalidOffsets(
+                "sequence sort: record count exceeds offset capacity".into(),
+            )
+        })?;
+        for (data, offsets) in columns {
+            validate_offsets(offsets, data.len())?;
+            if offsets.len() != expected
+                || offsets.first() != Some(&0)
+                || offsets.last().map(|&offset| offset as usize) != Some(data.len())
+            {
+                return Err(EngineError::InvalidOffsets(
+                    "sequence sort: offsets do not cover the batch".into(),
+                ));
+            }
+        }
+        for index in 0..count {
+            let [name, description, sequence, quality] =
+                columns.map(|(data, offsets)| field_at(data, offsets, index));
             if sequence.len() != quality.len() {
                 return Err(EngineError::InvalidArgument(format!(
                     "sequence sort: FASTQ record {index} has sequence length {} and quality length {}",
-                    sequence.len(),
-                    quality.len()
+                    sequence.len(), quality.len()
                 )));
             }
-
-            let record = SeqRecord::new(
-                encode_definition(name, description)?,
-                normalized_sequence(sequence),
-                quality.to_vec(),
-            );
-            self.push_record(record)?;
+            let name_len = u32::try_from(name.len()).map_err(|_| {
+                EngineError::InvalidArgument("sequence sort: record name exceeds u32 length".into())
+            })?;
+            self.header.clear();
+            self.header.extend_from_slice(&name_len.to_le_bytes());
+            self.header.extend_from_slice(name);
+            self.header.extend_from_slice(description);
+            let row = SeqRecordView::new(&self.header, sequence, quality);
+            match &mut self.sorter {
+                SorterKind::Asc(sorter) => sorter.push(&row).map_err(sort_error)?,
+                SorterKind::Desc(sorter) => sorter.push(&row).map_err(sort_error)?,
+            }
         }
-
         Ok(())
     }
 
-    /// Finish input and prepare to drain sorted records.
+    /// Finish ingestion, then visit borrowed decoded fields in output order.
+    ///
+    /// `ready` runs after spill/merge initialization and before visiting output.
+    /// Field order is ID, description, sequence, quality.
     ///
     /// # Errors
-    ///
-    /// Returns an error if called after input has already been finished or if
-    /// spillover fails while finalizing sorted runs.
-    pub fn finish_input(&mut self) -> Result<(), EngineError> {
-        let state = std::mem::replace(&mut self.state, State::Done);
-        self.state = match state {
-            State::Accepting(SorterKind::Asc(sorter)) => {
-                State::Draining(SortedRecords::new(sorter.finish().map_err(sort_err)?))
+    /// Finalization, run decoding, or an error returned by either callback.
+    pub fn finish_input(
+        self,
+        ready: impl FnOnce() -> Result<(), EngineError>,
+        mut visit: impl FnMut([&[u8]; 4]) -> Result<(), EngineError>,
+    ) -> Result<(), EngineError> {
+        let mut visit_record = |record: &_| visit_fields(record, &mut visit);
+        let result = match self.sorter {
+            SorterKind::Asc(sorter) => {
+                let output = sorter.finish().map_err(sort_error)?;
+                ready()?;
+                output.items().try_for_each(&mut visit_record)
             }
-            State::Accepting(SorterKind::Desc(sorter)) => {
-                State::Draining(SortedRecords::new(sorter.finish().map_err(sort_err)?))
-            }
-            State::Draining(records) => {
-                self.state = State::Draining(records);
-                return Err(EngineError::InvalidArgument(
-                    "sequence sort: input has already been finished".to_owned(),
-                ));
-            }
-            State::Done => {
-                return Err(EngineError::InvalidArgument(
-                    "sequence sort: sorter is already closed".to_owned(),
-                ));
+            SorterKind::Desc(sorter) => {
+                let output = sorter.finish().map_err(sort_error)?;
+                ready()?;
+                output.items().try_for_each(&mut visit_record)
             }
         };
-
-        Ok(())
-    }
-
-    /// Read up to `max_records` sorted records as a FASTQ batch.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if called before [`finish_input`](Self::finish_input)
-    /// or if decoding sorted records fails.
-    pub fn read_batch(&mut self, max_records: u32) -> Result<Option<FastqBatch>, EngineError> {
-        if max_records == 0 {
-            return Ok(None);
-        }
-
-        let (batch, exhausted) = {
-            let State::Draining(records) = &mut self.state else {
-                if matches!(self.state, State::Done) {
-                    return Ok(None);
-                }
-                return Err(EngineError::InvalidArgument(
-                    "sequence sort: read_batch requires finished input".to_owned(),
-                ));
-            };
-
-            let mut batch = empty_batch(max_records as usize);
-            let mut exhausted = false;
-
-            while batch.count < max_records {
-                let Some(record) = records.next_record()? else {
-                    exhausted = true;
-                    break;
-                };
-
-                append_record(&mut batch, &record)?;
-            }
-
-            (batch, exhausted)
-        };
-
-        if exhausted {
-            self.state = State::Done;
-        }
-
-        if batch.count == 0 {
-            Ok(None)
-        } else {
-            Ok(Some(batch))
-        }
-    }
-
-    fn push_record(&mut self, record: SeqRecord) -> Result<(), EngineError> {
-        match &mut self.state {
-            State::Accepting(SorterKind::Asc(sorter)) => sorter.push(record).map_err(sort_err),
-            State::Accepting(SorterKind::Desc(sorter)) => sorter.push(record).map_err(sort_err),
-            State::Draining(_) => Err(EngineError::InvalidArgument(
-                "sequence sort: cannot push after input is finished".to_owned(),
-            )),
-            State::Done => Err(EngineError::InvalidArgument(
-                "sequence sort: sorter is already closed".to_owned(),
-            )),
-        }
+        result.map_err(|error| match error {
+            SortedItemsError::Source(error) => sort_error(error),
+            SortedItemsError::Sink(error) => error,
+        })
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn validate_batch(
-    name_data: &[u8],
-    name_offsets: &[u32],
-    description_data: &[u8],
-    description_offsets: &[u32],
-    sequence_data: &[u8],
-    sequence_offsets: &[u32],
-    quality_data: &[u8],
-    quality_offsets: &[u32],
-    count: u32,
+fn visit_fields(
+    record: &impl SeqRecordParts,
+    visit: &mut impl FnMut([&[u8]; 4]) -> Result<(), EngineError>,
 ) -> Result<(), EngineError> {
-    validate_offsets(name_offsets, name_data.len())?;
-    validate_offsets(description_offsets, description_data.len())?;
-    validate_offsets(sequence_offsets, sequence_data.len())?;
-    validate_offsets(quality_offsets, quality_data.len())?;
+    let (id, description) = decode_definition(record.name())?;
+    visit([id, description, record.sequence(), record.quality()])
+}
 
-    let expected = count as usize + 1;
-    for (label, len) in [
-        ("name", name_offsets.len()),
-        ("description", description_offsets.len()),
-        ("sequence", sequence_offsets.len()),
-        ("quality", quality_offsets.len()),
-    ] {
-        if len != expected {
-            return Err(EngineError::InvalidOffsets(format!(
-                "sequence sort: {label} offsets length {len} does not match count {count}"
-            )));
-        }
-    }
-
-    Ok(())
+fn sort_error(error: impl std::error::Error + Send + Sync + 'static) -> EngineError {
+    EngineError::SequenceSort(Box::new(error))
 }
 
 fn field_at<'a>(data: &'a [u8], offsets: &[u32], index: usize) -> &'a [u8] {
     let start = offsets[index] as usize;
     let end = offsets[index + 1] as usize;
     &data[start..end]
-}
-
-fn encode_definition(name: &[u8], description: &[u8]) -> Result<Vec<u8>, EngineError> {
-    let name_len = u32::try_from(name.len()).map_err(|_| {
-        EngineError::InvalidArgument("sequence sort: record name exceeds u32 length".to_owned())
-    })?;
-
-    let mut encoded = Vec::with_capacity(4 + name.len() + description.len());
-    encoded.extend_from_slice(&name_len.to_le_bytes());
-    encoded.extend_from_slice(name);
-    encoded.extend_from_slice(description);
-    Ok(encoded)
 }
 
 fn decode_definition(bytes: &[u8]) -> Result<(&[u8], &[u8]), EngineError> {
@@ -318,7 +175,9 @@ fn decode_definition(bytes: &[u8]) -> Result<(&[u8], &[u8]), EngineError> {
     let name_len = u32::from_le_bytes(prefix.try_into().map_err(|_| {
         EngineError::InvalidArgument("sequence sort: invalid definition length".to_owned())
     })?) as usize;
-    let name_end = 4 + name_len;
+    let name_end = 4usize.checked_add(name_len).ok_or_else(|| {
+        EngineError::InvalidArgument("sequence sort: stored FASTQ name length overflow".into())
+    })?;
     if name_end > bytes.len() {
         return Err(EngineError::InvalidArgument(
             "sequence sort: stored FASTQ name length exceeds definition length".to_owned(),
@@ -327,172 +186,68 @@ fn decode_definition(bytes: &[u8]) -> Result<(&[u8], &[u8]), EngineError> {
     Ok((&bytes[4..name_end], &bytes[name_end..]))
 }
 
-fn normalized_sequence(sequence: &[u8]) -> Vec<u8> {
-    sequence
-        .iter()
-        .map(|&base| match base {
-            b'a' => b'A',
-            b'c' => b'C',
-            b'g' => b'G',
-            b't' => b'T',
-            other => other,
-        })
-        .collect()
-}
-
-fn empty_batch(capacity: usize) -> FastqBatch {
-    let mut batch = FastqBatch {
-        count: 0,
-        name_data: Vec::new(),
-        name_offsets: Vec::with_capacity(capacity + 1),
-        description_data: Vec::new(),
-        description_offsets: Vec::with_capacity(capacity + 1),
-        sequence_data: Vec::new(),
-        sequence_offsets: Vec::with_capacity(capacity + 1),
-        quality_data: Vec::new(),
-        quality_offsets: Vec::with_capacity(capacity + 1),
-    };
-    batch.name_offsets.push(0);
-    batch.description_offsets.push(0);
-    batch.sequence_offsets.push(0);
-    batch.quality_offsets.push(0);
-    batch
-}
-
-fn append_record(batch: &mut FastqBatch, record: &SeqRecord) -> Result<(), EngineError> {
-    let (name, description) = decode_definition(record.name())?;
-
-    batch.name_data.extend_from_slice(name);
-    push_offset(&mut batch.name_offsets, batch.name_data.len(), "name")?;
-
-    batch.description_data.extend_from_slice(description);
-    push_offset(
-        &mut batch.description_offsets,
-        batch.description_data.len(),
-        "description",
-    )?;
-
-    batch.sequence_data.extend_from_slice(record.sequence());
-    push_offset(
-        &mut batch.sequence_offsets,
-        batch.sequence_data.len(),
-        "sequence",
-    )?;
-
-    batch.quality_data.extend_from_slice(record.quality());
-    push_offset(
-        &mut batch.quality_offsets,
-        batch.quality_data.len(),
-        "quality",
-    )?;
-
-    batch.count += 1;
-    Ok(())
-}
-
-fn push_offset(offsets: &mut Vec<u32>, len: usize, label: &'static str) -> Result<(), EngineError> {
-    let offset = u32::try_from(len).map_err(|_| {
-        EngineError::InvalidArgument(format!(
-            "sequence sort: {label} output exceeds u32 offset capacity"
-        ))
-    })?;
-    offsets.push(offset);
-    Ok(())
-}
-
-#[allow(clippy::needless_pass_by_value)]
-fn sort_err(err: SortError) -> EngineError {
-    EngineError::Io(format!("sequence sort failed: {err}"))
-}
-
 #[cfg(test)]
-#[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
 
-    fn push_records(sorter: &mut FastqSequenceSorter, rows: &[(&[u8], &[u8], &[u8])]) {
-        let mut names = Vec::new();
-        let mut name_offsets = vec![0];
-        let mut sequences = Vec::new();
-        let mut sequence_offsets = vec![0];
-        let mut qualities = Vec::new();
-        let mut quality_offsets = vec![0];
-
-        for (name, sequence, quality) in rows {
-            names.extend_from_slice(name);
-            name_offsets.push(u32::try_from(names.len()).unwrap());
-            sequences.extend_from_slice(sequence);
-            sequence_offsets.push(u32::try_from(sequences.len()).unwrap());
-            qualities.extend_from_slice(quality);
-            quality_offsets.push(u32::try_from(qualities.len()).unwrap());
+    fn row(id: &[u8], description: &[u8], sequence: &[u8], quality: &[u8]) -> FastqBatch {
+        let offsets = |field: &[u8]| vec![0, u32::try_from(field.len()).expect("fixture length")];
+        FastqBatch {
+            count: 1,
+            name_data: id.to_vec(),
+            name_offsets: offsets(id),
+            description_data: description.to_vec(),
+            description_offsets: offsets(description),
+            sequence_data: sequence.to_vec(),
+            sequence_offsets: offsets(sequence),
+            quality_data: quality.to_vec(),
+            quality_offsets: offsets(quality),
         }
-
-        sorter
-            .push_batch(
-                &names,
-                &name_offsets,
-                &[],
-                &vec![0; rows.len() + 1],
-                &sequences,
-                &sequence_offsets,
-                &qualities,
-                &quality_offsets,
-                u32::try_from(rows.len()).unwrap(),
-            )
-            .unwrap();
     }
 
-    fn collect_names(mut sorter: FastqSequenceSorter) -> Vec<Vec<u8>> {
-        sorter.finish_input().unwrap();
-        let mut names = Vec::new();
-        while let Some(batch) = sorter.read_batch(2).unwrap() {
-            for index in 0..batch.count as usize {
-                names.push(
-                    batch.name_data[batch.name_offsets[index] as usize
-                        ..batch.name_offsets[index + 1] as usize]
-                        .to_vec(),
-                );
+    #[test]
+    fn sorts_original_sequence_bytes_across_batches() -> Result<(), EngineError> {
+        for descending in [false, true] {
+            let mut arena = SeqRecordArena::new();
+            let mut sorter = FastqSequenceSorter::new(
+                FastqSequenceSortOptions {
+                    descending,
+                    memory_budget: 1,
+                    temp_dir: None,
+                },
+                &mut arena,
+            );
+            sorter.push_batch(&row(b"lowercase", b"read description", b"a", b"I"))?;
+            sorter.push_batch(&row(b"uppercase", b"", b"C", b"!"))?;
+            sorter.push_batch(&row(b"same sequence", b"", b"C", b"I"))?;
+            let mut output = Vec::new();
+            sorter.finish_input(
+                || Ok(()),
+                |fields| {
+                    output.push(fields.map(<[u8]>::to_vec));
+                    Ok(())
+                },
+            )?;
+            let mut expected = vec![
+                [b"uppercase".to_vec(), vec![], b"C".to_vec(), b"!".to_vec()],
+                [
+                    b"same sequence".to_vec(),
+                    vec![],
+                    b"C".to_vec(),
+                    b"I".to_vec(),
+                ],
+                [
+                    b"lowercase".to_vec(),
+                    b"read description".to_vec(),
+                    b"a".to_vec(),
+                    b"I".to_vec(),
+                ],
+            ];
+            if descending {
+                expected.reverse();
             }
+            assert_eq!(output, expected);
         }
-        names
-    }
-
-    #[test]
-    fn sorts_fastq_records_by_sequence() {
-        let mut sorter = FastqSequenceSorter::new(FastqSequenceSortOptions {
-            descending: false,
-            memory_budget: 1024 * 1024,
-            temp_dir: None,
-        });
-
-        push_records(
-            &mut sorter,
-            &[
-                (b"read-c", b"CCCC", b"!!!!"),
-                (b"read-a", b"AAAA", b"!!!!"),
-                (b"read-b", b"ACGT", b"!!!!"),
-            ],
-        );
-
-        assert_eq!(
-            collect_names(sorter),
-            vec![b"read-a".to_vec(), b"read-b".to_vec(), b"read-c".to_vec()]
-        );
-    }
-
-    #[test]
-    fn sorts_descending() {
-        let mut sorter = FastqSequenceSorter::new(FastqSequenceSortOptions {
-            descending: true,
-            memory_budget: 1024 * 1024,
-            temp_dir: None,
-        });
-
-        push_records(
-            &mut sorter,
-            &[(b"a", b"AAAA", b"!!!!"), (b"c", b"CCCC", b"!!!!")],
-        );
-
-        assert_eq!(collect_names(sorter), vec![b"c".to_vec(), b"a".to_vec()]);
+        Ok(())
     }
 }

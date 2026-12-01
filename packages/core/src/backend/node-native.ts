@@ -290,9 +290,10 @@ interface NativeFastqSequenceSorter {
     qualityData: Uint8Array,
     qualityOffsets: Uint32Array,
     count: number
-  ): void;
-  finishInput(): void;
-  readBatch(maxRecords: number): NativeFastqBatch | null;
+  ): Promise<void>;
+  finishInput(): Promise<void>;
+  readBatch(maxRecords: number): Promise<NativeFastqBatch | null>;
+  close(): Promise<void>;
 }
 
 interface NativeFastqSequenceSorterModule {
@@ -472,7 +473,7 @@ function wrapFastqWriter(writer: NativeFastqWriter): FastqWriterHandle {
 function wrapFastqSequenceSorter(sorter: NativeFastqSequenceSorter): FastqSequenceSorterHandle {
   return {
     async pushBatch(batch: FastqBatch): Promise<void> {
-      sorter.pushBatch(
+      await sorter.pushBatch(
         batch.nameData,
         batch.nameOffsets,
         batch.descriptionData,
@@ -485,10 +486,10 @@ function wrapFastqSequenceSorter(sorter: NativeFastqSequenceSorter): FastqSequen
       );
     },
     async finishInput(): Promise<void> {
-      sorter.finishInput();
+      await sorter.finishInput();
     },
     async readBatch(maxRecords: number): Promise<FastqBatch | null> {
-      const batch = sorter.readBatch(maxRecords);
+      const batch = await sorter.readBatch(maxRecords);
       if (batch === null) return null;
       return {
         count: batch.count,
@@ -502,7 +503,9 @@ function wrapFastqSequenceSorter(sorter: NativeFastqSequenceSorter): FastqSequen
         qualityOffsets: Uint32Array.from(batch.qualityOffsets),
       };
     },
-    close() {},
+    async close() {
+      await sorter.close();
+    },
   };
 }
 

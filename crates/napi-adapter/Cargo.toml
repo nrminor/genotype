@@ -9,11 +9,11 @@ crate-type = ["cdylib"]
 
 [dependencies]
 genotype-engine = { path = "../engine", features = ["native-sequence-sort"] }
-napi = { version = "3", features = ["napi8"] }
-napi-derive = "3"
+napi = { version = "3.16.3", features = ["napi8"] }
+napi-derive = "3.7.2"
 
 [build-dependencies]
-napi-build = "2"
+napi-build = "2.7.0"
 
 [lints]
 workspace = true

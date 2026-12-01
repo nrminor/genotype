@@ -36,6 +36,8 @@ pub enum EngineError {
     InvalidArgument(String),
     /// A file or stream I/O operation failed.
     Io(String),
+    /// External sequence sorting failed.
+    SequenceSort(Box<dyn std::error::Error + Send + Sync>),
 }
 
 impl std::fmt::Display for EngineError {
@@ -45,11 +47,19 @@ impl std::fmt::Display for EngineError {
                 write!(f, "[validation] {msg}")
             }
             Self::Io(msg) => write!(f, "[io] {msg}"),
+            Self::SequenceSort(cause) => write!(f, "[io] sequence sort failed: {cause}"),
         }
     }
 }
 
-impl std::error::Error for EngineError {}
+impl std::error::Error for EngineError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::SequenceSort(cause) => Some(cause.as_ref()),
+            _ => None,
+        }
+    }
+}
 
 /// The result of a batch transform operation.
 #[derive(Debug)]

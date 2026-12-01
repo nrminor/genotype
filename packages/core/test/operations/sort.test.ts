@@ -6,8 +6,13 @@
  * sorting optimizations.
  */
 
-import { beforeEach, describe, expect, test } from "vitest";
+import { mkdtemp, readdir, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { beforeEach, describe, expect, test, vi } from "vitest";
+import * as backend from "@genotype/core/backend/service";
 import { createFastaRecord, createFastqRecord } from "@genotype/core/constructors";
+import { packFastqBatch, packFastqBatches } from "@genotype/core/formats/fastq/batch";
 import { SortProcessor } from "@genotype/core/operations/sort";
 import type { AbstractSequence, FastqSequence } from "@genotype/core/types";
 import type { SortOptions } from "@genotype/core/operations/core/sequence-sorter";
@@ -52,6 +57,123 @@ describe("SortProcessor", () => {
       createFastq("low_quality", "GCTAGCTA", "########"), // Low quality (Phred+33)
       createFastq("medium_quality", "TTAACCGG", "88888888"), // Medium quality (Phred+33)
     ];
+  });
+
+  describe("native exact FASTQ sorting", () => {
+    test("preserves raw fields and retains batches across reads and close", async () => {
+      const sorter = await backend.createFastqSequenceSorter({ order: "asc", memoryBudget: 1 });
+      const lower = createFastqRecord({
+        id: "lower β",
+        description: "description with spaces",
+        sequence: "a",
+        quality: "I",
+        qualityEncoding: "phred33",
+      });
+      try {
+        await sorter.pushBatch(packFastqBatch([lower]));
+        await sorter.pushBatch(packFastqBatch([createFastq("upper", "C", "!")]));
+        await sorter.finishInput();
+
+        const first = await sorter.readBatch(1);
+        const second = await sorter.readBatch(1);
+        expect(await sorter.readBatch(1)).toBeNull();
+        await sorter.close();
+
+        const decoder = new TextDecoder();
+        expect(first && decoder.decode(first.sequenceData)).toBe("C");
+        expect(second && decoder.decode(second.nameData)).toBe("lower β");
+        expect(second && decoder.decode(second.sequenceData)).toBe("a");
+        expect(second && decoder.decode(second.descriptionData)).toBe("description with spaces");
+        expect(second && decoder.decode(second.qualityData)).toBe("I");
+      } finally {
+        await sorter.close();
+      }
+    });
+
+    test("awaits closing the native sorter on early iterator return", async () => {
+      const sorter = await backend.createFastqSequenceSorter({ order: "asc", memoryBudget: 1 });
+      const closeNative = sorter.close.bind(sorter);
+      const closeFailure = new Error("close failed");
+      const close = vi.spyOn(sorter, "close").mockImplementationOnce(async () => {
+        await closeNative();
+        throw closeFailure;
+      });
+      const create = vi.spyOn(backend, "createFastqSequenceSorter").mockResolvedValueOnce(sorter);
+      try {
+        const sorted = processor.process(
+          toAsyncIterable([createFastq("first", "A", "I"), createFastq("second", "C", "I")]),
+          { by: "sequence" }
+        );
+        const readOne = async () => {
+          for await (const record of sorted) {
+            expect(record.id).toBe("first");
+            break;
+          }
+        };
+        await expect(readOne()).rejects.toBe(closeFailure);
+        expect(close).toHaveBeenCalledTimes(1);
+        await expect(sorter.readBatch(1)).rejects.toThrow(/closed/);
+      } finally {
+        create.mockRestore();
+        close.mockRestore();
+        await sorter.close();
+      }
+    });
+
+    test("packs by UTF-8 bytes and offsets, leaving oversized records alone", async () => {
+      const rows = toAsyncIterable([
+        createFastq("β", "C", "I"), // 20 bytes including this row's offsets
+        createFastq("δ", "A", "I"),
+        createFastq("large", "A".repeat(64), "I".repeat(64)),
+      ]);
+      const sizes = [];
+      for await (const batch of packFastqBatches(rows, 55, 8192)) {
+        sizes.push([batch.count, batch.nameData.length, batch.sequenceData.length]);
+      }
+      // Two short rows would need 56 bytes including the four initial offsets.
+      expect(sizes).toEqual([
+        [1, 2, 1],
+        [1, 2, 1],
+        [1, 5, 64],
+      ]);
+    });
+
+    test("rejects invalid offsets and makes the failed sorter terminal", async () => {
+      const sorter = await backend.createFastqSequenceSorter({ order: "asc", memoryBudget: 1 });
+      const batch = packFastqBatch([createFastq("record", "A", "I")]);
+      batch.sequenceOffsets[1] = 2;
+      try {
+        await expect(sorter.pushBatch(batch)).rejects.toThrow(/offset/i);
+        await expect(sorter.finishInput()).rejects.toThrow(/offset/i);
+      } finally {
+        await sorter.close();
+      }
+    });
+
+    test("releases existing spill files and preserves an input failure", async () => {
+      const tempDir = await mkdtemp(join(tmpdir(), "genotype-sort-"));
+      try {
+        const fault = new Error("upstream input failed");
+        const sequence = "a".repeat(128 * 1024);
+        const quality = "I".repeat(128 * 1024);
+        async function* failingInput() {
+          for (let i = 0; i < 24; i++) {
+            yield createFastq(`record-${i}`, sequence, quality);
+          }
+          expect(await readdir(tempDir)).not.toHaveLength(0);
+          throw fault;
+        }
+        const sorted = processor.process(failingInput(), {
+          by: "sequence",
+          memoryBudget: 1024 * 1024,
+          tempDir,
+        });
+        await expect(sorted[Symbol.asyncIterator]().next()).rejects.toBe(fault);
+        expect(await readdir(tempDir)).toEqual([]);
+      } finally {
+        await rm(tempDir, { recursive: true, force: true });
+      }
+    });
   });
 
   describe("length-based sorting", () => {

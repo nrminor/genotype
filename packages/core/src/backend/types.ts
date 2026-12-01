@@ -143,7 +143,7 @@ export interface FastqSequenceSorterHandle {
   pushBatch(batch: FastqBatch): Promise<void>;
   finishInput(): Promise<void>;
   readBatch(maxRecords: number): Promise<FastqBatch | null>;
-  close(): void;
+  close(): Promise<void>;
 }
 
 /**

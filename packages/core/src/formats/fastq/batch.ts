@@ -1,55 +1,96 @@
 import { createFastqRecord } from "@genotype/core/constructors";
 import type { FastqBatch } from "@genotype/core/backend/types";
-import { GenotypeString } from "@genotype/core/genotype-string";
+import { GenotypeString, genotypeStringInternal } from "@genotype/core/genotype-string";
 import type { FastqSequence, QualityEncoding } from "@genotype/core/types";
 
 const utf8Encoder = new TextEncoder();
 const utf8Decoder = new TextDecoder("utf-8");
 
+type FastqFields = readonly [Uint8Array, Uint8Array, Uint8Array, Uint8Array];
+
+const emptyField = new Uint8Array(0);
+const offsetsPerRecord = 4 * Uint32Array.BYTES_PER_ELEMENT;
+
+function encodeFields(record: FastqSequence): FastqFields {
+  return [
+    utf8Encoder.encode(record.id),
+    record.description === undefined ? emptyField : utf8Encoder.encode(record.description),
+    // Borrow read-only here; packFields copies into independently owned columns.
+    genotypeStringInternal.mutableBytes(record.sequence),
+    genotypeStringInternal.mutableBytes(record.quality),
+  ];
+}
+
 export function packFastqBatch(sequences: readonly FastqSequence[]): FastqBatch {
-  const nameChunks: Uint8Array[] = [];
-  const descriptionChunks: Uint8Array[] = [];
-  const sequenceChunks: Uint8Array[] = [];
-  const qualityChunks: Uint8Array[] = [];
-  const nameOffsets = [0];
-  const descriptionOffsets = [0];
-  const sequenceOffsets = [0];
-  const qualityOffsets = [0];
+  return packFields(sequences.map(encodeFields));
+}
 
-  for (const sequence of sequences) {
-    const name = utf8Encoder.encode(sequence.id);
-    nameChunks.push(name);
-    nameOffsets.push(nameOffsets[nameOffsets.length - 1]! + name.length);
+/** @internal Packs whole records, counting UTF-8 bytes and every offset. */
+export async function* packFastqBatches(
+  sequences: AsyncIterable<FastqSequence>,
+  targetBytes: number,
+  targetRecords: number
+): AsyncGenerator<FastqBatch> {
+  let rows: FastqFields[] = [];
+  let bytes = offsetsPerRecord;
+  for await (const record of sequences) {
+    const fields = encodeFields(record);
+    const rowBytes = fields.reduce((sum, field) => sum + field.length, offsetsPerRecord);
+    if (rows.length > 0 && bytes + rowBytes > targetBytes) {
+      yield packFields(rows);
+      rows = [];
+      bytes = offsetsPerRecord;
+    }
+    rows.push(fields);
+    bytes += rowBytes;
+    if (rows.length === targetRecords || bytes >= targetBytes) {
+      yield packFields(rows);
+      rows = [];
+      bytes = offsetsPerRecord;
+    }
+  }
+  if (rows.length > 0) yield packFields(rows);
+}
 
-    const description =
-      sequence.description === undefined
-        ? new Uint8Array(0)
-        : utf8Encoder.encode(sequence.description);
-    descriptionChunks.push(description);
-    descriptionOffsets.push(
-      descriptionOffsets[descriptionOffsets.length - 1]! + description.length
-    );
-
-    const sequenceBytes = sequence.sequence.toBytes();
-    sequenceChunks.push(sequenceBytes);
-    sequenceOffsets.push(sequenceOffsets[sequenceOffsets.length - 1]! + sequenceBytes.length);
-
-    const qualityBytes = sequence.quality.toBytes();
-    qualityChunks.push(qualityBytes);
-    qualityOffsets.push(qualityOffsets[qualityOffsets.length - 1]! + qualityBytes.length);
+function packFields(rows: readonly FastqFields[]): FastqBatch {
+  if (rows.length >= 0xffffffff) {
+    throw new RangeError("FASTQ batch record count exceeds u32 offsets");
   }
 
+  const name = packColumn(rows, 0);
+  const description = packColumn(rows, 1);
+  const sequence = packColumn(rows, 2);
+  const quality = packColumn(rows, 3);
   return {
-    count: sequences.length,
-    nameData: concatBytes(nameChunks),
-    nameOffsets: new Uint32Array(nameOffsets),
-    descriptionData: concatBytes(descriptionChunks),
-    descriptionOffsets: new Uint32Array(descriptionOffsets),
-    sequenceData: concatBytes(sequenceChunks),
-    sequenceOffsets: new Uint32Array(sequenceOffsets),
-    qualityData: concatBytes(qualityChunks),
-    qualityOffsets: new Uint32Array(qualityOffsets),
+    count: rows.length,
+    nameData: name.data,
+    nameOffsets: name.offsets,
+    descriptionData: description.data,
+    descriptionOffsets: description.offsets,
+    sequenceData: sequence.data,
+    sequenceOffsets: sequence.offsets,
+    qualityData: quality.data,
+    qualityOffsets: quality.offsets,
   };
+}
+
+function packColumn(rows: readonly FastqFields[], column: 0 | 1 | 2 | 3) {
+  const offsets = new Uint32Array(rows.length + 1);
+  let length = 0;
+  for (const [index, row] of rows.entries()) {
+    length += row[column].length;
+    if (length > 0xffffffff) throw new RangeError("FASTQ batch field exceeds u32 offsets");
+    offsets[index + 1] = length;
+  }
+
+  const data = new Uint8Array(length);
+  let offset = 0;
+  for (const row of rows) {
+    const bytes = row[column];
+    data.set(bytes, offset);
+    offset += bytes.length;
+  }
+  return { data, offsets };
 }
 
 export function* unpackFastqBatch(
@@ -79,15 +120,4 @@ export function* unpackFastqBatch(
       description,
     });
   }
-}
-
-function concatBytes(chunks: readonly Uint8Array[]): Uint8Array {
-  const totalLength = chunks.reduce((sum, chunk) => sum + chunk.length, 0);
-  const result = new Uint8Array(totalLength);
-  let offset = 0;
-  for (const chunk of chunks) {
-    result.set(chunk, offset);
-    offset += chunk.length;
-  }
-  return result;
 }

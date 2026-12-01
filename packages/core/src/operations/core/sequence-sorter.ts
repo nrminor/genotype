@@ -57,13 +57,14 @@
 
 import { createFastaRecord, createFastqRecord } from "@genotype/core/constructors";
 import { createFastqSequenceSorter } from "@genotype/core/backend/service";
-import { packFastqBatch, unpackFastqBatch } from "@genotype/core/formats/fastq/batch";
+import { packFastqBatches, unpackFastqBatch } from "@genotype/core/formats/fastq/batch";
 import { Bases } from "@genotype/core/genotype-string";
 import type { AbstractSequence, FastqSequence, QualityEncoding } from "@genotype/core/types";
 import { ExternalSorter } from "./memory";
 import { calculateAverageQuality } from "./quality";
 
-const NATIVE_SORT_BATCH_BYTE_BUDGET = 4 * 1024 * 1024;
+const NATIVE_SORT_INPUT_BYTES = 4 * 1024 * 1024;
+const NATIVE_SORT_INPUT_RECORDS = 8192;
 const NATIVE_SORT_OUTPUT_RECORDS = 8192;
 
 /**
@@ -574,38 +575,51 @@ export class SequenceSorter {
       tempDir: this.options.tempDir,
     });
 
-    let batch: FastqSequence[] = [];
-    let batchBytes = 0;
-
-    for await (const sequence of sequences) {
-      if (!isFastqSequence(sequence)) {
-        throw new Error("sort({ by: 'sequence' }) currently requires FASTQ records");
+    let failed = false;
+    try {
+      const input = fastqSortInput(sequences, this.options.qualityEncoding);
+      for await (const batch of packFastqBatches(
+        input,
+        NATIVE_SORT_INPUT_BYTES,
+        NATIVE_SORT_INPUT_RECORDS
+      )) {
+        await sorter.pushBatch(batch);
       }
 
-      batch.push(sequence);
-      batchBytes += sequence.id.length + (sequence.description?.length ?? 0);
-      batchBytes += sequence.sequence.length + sequence.quality.length;
+      await sorter.finishInput();
 
-      if (batchBytes >= NATIVE_SORT_BATCH_BYTE_BUDGET) {
-        await sorter.pushBatch(packFastqBatch(batch));
-        batch = [];
-        batchBytes = 0;
+      for (;;) {
+        const sortedBatch = await sorter.readBatch(NATIVE_SORT_OUTPUT_RECORDS);
+        if (sortedBatch === null) break;
+        for (const record of unpackFastqBatch(sortedBatch, this.options.qualityEncoding)) {
+          yield record;
+        }
       }
+    } catch (error) {
+      failed = true;
+      throw error;
+    } finally {
+      await sorter.close().catch((error: unknown) => {
+        if (!failed) throw error;
+      });
     }
+  }
+}
 
-    if (batch.length > 0) {
-      await sorter.pushBatch(packFastqBatch(batch));
+async function* fastqSortInput(
+  sequences: AsyncIterable<AbstractSequence>,
+  qualityEncoding: QualityEncoding
+): AsyncGenerator<FastqSequence> {
+  for await (const sequence of sequences) {
+    if (!isFastqSequence(sequence)) {
+      throw new Error("sort({ by: 'sequence' }) currently requires FASTQ records");
     }
-
-    await sorter.finishInput();
-
-    for (;;) {
-      const sortedBatch = await sorter.readBatch(NATIVE_SORT_OUTPUT_RECORDS);
-      if (sortedBatch === null) break;
-      for (const record of unpackFastqBatch(sortedBatch, this.options.qualityEncoding)) {
-        yield record;
-      }
+    if (sequence.qualityEncoding !== qualityEncoding) {
+      throw new Error(
+        `FASTQ quality encoding ${sequence.qualityEncoding} does not match sorter encoding ${qualityEncoding}`
+      );
     }
+    yield sequence;
   }
 }
 

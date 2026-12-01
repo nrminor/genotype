@@ -29,9 +29,10 @@ export declare class FastqReader {
 
 export declare class FastqSequenceSorter {
   static create(order: string, memoryBudget: number, tempDir?: string | undefined | null): FastqSequenceSorter
-  pushBatch(nameData: Uint8Array, nameOffsets: Uint32Array, descriptionData: Uint8Array, descriptionOffsets: Uint32Array, sequenceData: Uint8Array, sequenceOffsets: Uint32Array, qualityData: Uint8Array, qualityOffsets: Uint32Array, count: number): void
-  finishInput(): void
-  readBatch(maxRecords: number): FastqBatch | null
+  pushBatch(nameData: Uint8Array, nameOffsets: Uint32Array, descriptionData: Uint8Array, descriptionOffsets: Uint32Array, sequenceData: Uint8Array, sequenceOffsets: Uint32Array, qualityData: Uint8Array, qualityOffsets: Uint32Array, count: number): Promise<void>
+  finishInput(): Promise<void>
+  readBatch(maxRecords: number): Promise<FastqBatch | null>
+  close(): Promise<void>
 }
 
 export declare class FastqWriter {

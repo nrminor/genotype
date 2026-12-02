@@ -13,11 +13,12 @@
  *
  */
 
-import { basename, extname } from "node:path";
 import { type } from "arktype";
+import { Effect, Path } from "effect";
 import { ValidationError } from "@genotype/core/errors";
 import { withSequence } from "@genotype/core/constructors";
 import { readToStringPromise } from "@genotype/core/io/file-reader";
+import { PlatformLayer } from "@genotype/core/io/layers";
 import type { AbstractSequence } from "@genotype/core/types";
 import { escapeRegex } from "./core/string-utils";
 import type { ReplaceOptions } from "./types";
@@ -692,7 +693,7 @@ async function prepareReplacementContext(options: ReplaceOptions): Promise<Repla
   const regex = compilePattern(options.pattern, ignoreCase);
 
   // Get file name info for {fn}, {fbn}, {fbne} placeholders
-  const fileInfo = getFileNameInfo(options.fileName);
+  const fileInfo = await getFileNameInfo(options.fileName);
 
   // Load or prepare key-value map for {kv} placeholder
   const kvMap = await loadKeyValueMap(options);
@@ -722,38 +723,32 @@ async function prepareReplacementContext(options: ReplaceOptions): Promise<Repla
  * @example
  * ```typescript
  * // Unix/macOS
- * getFileNameInfo('/path/to/sequences.fasta')
+ * await getFileNameInfo('/path/to/sequences.fasta')
  * // Returns: { fn: '/path/to/sequences.fasta', fbn: 'sequences.fasta', fbne: 'sequences' }
  *
  * // Windows
- * getFileNameInfo('C:\\data\\sequences.fasta')
+ * await getFileNameInfo('C:\\data\\sequences.fasta')
  * // Returns: { fn: 'C:\\data\\sequences.fasta', fbn: 'sequences.fasta', fbne: 'sequences' }
  *
  * // stdin
- * getFileNameInfo(undefined)
+ * await getFileNameInfo(undefined)
  * // Returns: { fn: 'stdin', fbn: 'stdin', fbne: 'stdin' }
  * ```
  */
-function getFileNameInfo(filePath?: string): {
+async function getFileNameInfo(filePath?: string): Promise<{
   fn: string;
   fbn: string;
   fbne: string;
-} {
+}> {
   // Default to 'stdin' when no file path provided
   if (!filePath || filePath === "-") {
     return { fn: "stdin", fbn: "stdin", fbne: "stdin" };
   }
 
-  // Full file name (entire path as provided)
-  const fn = filePath;
-
-  // Base name (cross-platform using path.basename)
-  const fbn = basename(filePath);
-
-  // Base name without extension (cross-platform)
-  const fbne = basename(filePath, extname(filePath));
-
-  return { fn, fbn, fbne };
+  const path = await Effect.runPromise(Path.Path.pipe(Effect.provide(PlatformLayer)));
+  const fbn = path.basename(filePath);
+  const fbne = path.basename(filePath, path.extname(filePath));
+  return { fn: filePath, fbn, fbne };
 }
 
 /**

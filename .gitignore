@@ -186,8 +186,6 @@
 # Automation scripts
 !/packages/core/scripts/
 !/packages/core/scripts/build.mjs
-!/packages/core/scripts/pack.mjs
-!/packages/core/scripts/publish.mjs
 !/packages/tabular/scripts/
 !/packages/tabular/scripts/build.mjs
 !/packages/parquet/scripts/

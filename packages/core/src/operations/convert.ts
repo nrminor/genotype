@@ -16,7 +16,7 @@ import type {
   QualityEncoding,
   QualityScoreBearing,
 } from "@genotype/core/types";
-import { calculateQualityStats } from "./core";
+import { calculateQualityStats } from "./core/quality";
 import type { ValidPhred33Char, ValidPhred64Char, ValidSolexaChar } from "./core/quality";
 import {
   charToScore,

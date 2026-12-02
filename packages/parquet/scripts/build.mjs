@@ -3,6 +3,7 @@ import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSyn
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { packageExports } from "../../../scripts/package-exports.mjs";
+import { resolveEmittedImports } from "../../../scripts/resolve-emitted-imports.mjs";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
@@ -75,6 +76,8 @@ rmSync(tsconfigBuildPath, { force: true });
 if (tsc.status !== 0) {
   process.exit(tsc.status ?? 1);
 }
+
+resolveEmittedImports(distDir);
 
 const distPackageJson = {
   name: packageJson.name,

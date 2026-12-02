@@ -31,7 +31,10 @@
   },
   "devDependencies": {
     "@effect/tsgo": "0.74.1",
+    "@jridgewell/remapping": "2.3.5",
     "@vitest/coverage-v8": "5.1.2",
+    "magic-string": "0.30.21",
+    "oxc-parser": "0.161.0",
     "oxfmt": "^0.36.0",
     "oxlint": "^1.51.0",
     "oxlint-tsgolint": "^0.16.0",

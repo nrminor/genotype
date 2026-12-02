@@ -12,6 +12,7 @@ import { dirname, join, resolve } from "path";
 import process from "process";
 import { fileURLToPath } from "url";
 import { packageExports } from "../../../scripts/package-exports.mjs";
+import { resolveEmittedImports } from "../../../scripts/resolve-emitted-imports.mjs";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
@@ -183,6 +184,8 @@ if (buildLib) {
     console.error("Error: Core dist outputs missing after TypeScript compilation");
     process.exit(1);
   }
+
+  resolveEmittedImports(distDir);
 
   writeFileSync(
     join(distDir, "package.json"),

@@ -1,4 +1,4 @@
-import { AbstractSequence } from "@genotype/core";
+import type { AbstractSequence } from "@genotype/core";
 import { SeqOps, seqops } from "@genotype/core/seqops";
 import "@genotype/parquet";
 

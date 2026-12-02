@@ -194,6 +194,7 @@
 !/scripts/consumer-check.mjs
 !/scripts/build-publish-artifacts.mjs
 !/scripts/package-exports.mjs
+!/scripts/resolve-emitted-imports.mjs
 
 # === CONSUMER E2E CONTRACT TESTS ===
 !/tests/

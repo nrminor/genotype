@@ -1,4 +1,4 @@
-import { seqops, AbstractSequence } from "@genotype/core";
+import { seqops, type AbstractSequence } from "@genotype/core";
 import "@genotype/tabular";
 
 async function* reads() {

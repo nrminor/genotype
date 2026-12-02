@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+#MISE description="Validate the workspace, including its release build"
+set -euo pipefail
+mise run build-wasm-dev
+mise run build-native-dev
+mise run typecheck
+mise run lint
+mise run lint-rust
+mise run test
+mise run build

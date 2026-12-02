@@ -1,4 +1,3 @@
-#!/usr/bin/env bun
 /**
  * Test file to verify both import patterns work correctly for SequenceTransforms
  *

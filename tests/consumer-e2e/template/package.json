@@ -3,12 +3,12 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "typecheck": "bunx tsc --noEmit -p tsconfig.json",
-    "runtime:tabular": "bun run runtime-tabular.ts",
-    "runtime:parquet": "bun run runtime-parquet.ts",
-    "runtime:engine-native": "bun run runtime-engine-native.ts",
-    "runtime:engine-wasm": "bun run runtime-engine-wasm.ts",
-    "check": "bun run typecheck && bun run runtime:tabular && bun run runtime:parquet"
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "runtime:tabular": "node runtime-tabular.ts",
+    "runtime:parquet": "node runtime-parquet.ts",
+    "runtime:engine-native": "node runtime-engine-native.ts",
+    "runtime:engine-wasm": "node runtime-engine-wasm.ts",
+    "check": "pnpm run typecheck && pnpm run runtime:tabular && pnpm run runtime:parquet"
   },
   "dependencies": {},
   "devDependencies": {

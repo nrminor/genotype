@@ -1,7 +1,8 @@
 # GenoType examples
 
-These examples are small, standalone Bun scripts that exercise GenoType against
-synthetic genomic fixtures. Run them from the repository root so the workspace
+These standalone examples exercise GenoType against synthetic genomic fixtures.
+The commands below are optional Bun runtime examples, not part of the Node/pnpm
+development or CI workflow. Run them from the repository root so the workspace
 TypeScript path aliases resolve to the local packages.
 
 Most examples use plain text fixtures in `examples/data/`. The alignment example

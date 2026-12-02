@@ -69,7 +69,7 @@ if (buildNative) {
     "index.cjs",
     ...(isDev ? [] : ["--release"]),
   ];
-  const napiBuild = spawnSync("bunx", ["@napi-rs/cli", ...napiArgs], {
+  const napiBuild = spawnSync("napi", napiArgs, {
     cwd: projectRoot,
     stdio: "inherit",
   });
@@ -143,7 +143,7 @@ if (buildLib) {
       outDir: "./dist",
       noEmit: false,
       rootDir: "./src",
-      types: ["bun", "node"],
+      types: ["node"],
       skipLibCheck: true,
     },
     include: ["src/**/*"],
@@ -159,7 +159,7 @@ if (buildLib) {
 
   writeFileSync(tsconfigBuildPath, JSON.stringify(tsconfigBuild, null, 2));
 
-  const tscResult = spawnSync("bunx", ["tsc", "-p", tsconfigBuildPath], {
+  const tscResult = spawnSync("tsc", ["-p", tsconfigBuildPath], {
     cwd: packageRoot,
     stdio: "inherit",
   });

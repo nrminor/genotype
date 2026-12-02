@@ -61,10 +61,10 @@
     "./package.json": "./package.json"
   },
   "scripts": {
-    "build": "bun scripts/build.mjs",
-    "lint": "bunx oxlint",
+    "build": "node scripts/build.mjs",
+    "lint": "oxlint",
     "test": "vitest run --config ../../vitest.config.ts test/",
-    "typecheck": "bunx tsgo --noEmit -p tsconfig.test.json"
+    "typecheck": "tsgo --noEmit -p tsconfig.test.json"
   },
   "dependencies": {
     "apache-arrow": "^21.1.0",
@@ -72,7 +72,8 @@
     "parquet-wasm": "^0.7.1"
   },
   "devDependencies": {
-    "@types/bun": "^1.3.10",
+    "@genotype/core": "workspace:*",
+    "@genotype/tabular": "workspace:*",
     "@types/node": "^22.19.15"
   },
   "peerDependencies": {

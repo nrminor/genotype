@@ -1,0 +1,37 @@
+[tools]
+node = "26.14.0"
+pnpm = "12.25.1"
+deno = "2.9.8"
+"aqua:wasm-bindgen/wasm-pack" = "0.14.0"
+
+[settings]
+idiomatic_version_file_enable_tools = ["rust"]
+
+[tasks]
+build = "pnpm run build"
+build-lib = "pnpm run build:lib"
+build-native = "pnpm run build:native"
+build-native-dev = "pnpm run build:native:dev"
+build-wasm = "pnpm run build:wasm"
+build-wasm-dev = "pnpm run build:wasm:dev"
+build-publish-artifacts = "pnpm run build:publish-artifacts"
+check-consumer = "pnpm run check:consumer:external"
+clean = "pnpm run clean"
+clean-rust = "cargo clean"
+clean-wasm = "rm -rf crates/wasm-adapter/pkg"
+docs = "pnpm run docs"
+typecheck = "pnpm run typecheck"
+lint = "pnpm run lint"
+lint-fix = "pnpm run lint:fix"
+lint-types = "pnpm run lint:types"
+lint-rust = "pnpm run lint:rust"
+fmt = "pnpm run format"
+fmt-check = "pnpm run format:check"
+fmt-rust = "cargo fmt"
+fmt-rust-check = "cargo fmt -- --check"
+test = "pnpm run test"
+test-file = "pnpm -C packages/core exec vitest run --config ../../vitest.config.ts"
+test-watch = "pnpm run test:watch"
+test-coverage = "pnpm run test:coverage"
+test-rust = "pnpm run test:rust"
+type-coverage = "pnpm exec type-coverage --at-least 99"

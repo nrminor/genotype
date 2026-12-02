@@ -62,7 +62,7 @@ try {
 
 const libDir = join(packageRoot, "dist");
 if (!existsSync(libDir)) {
-  console.error("Error: dist directory not found. Please run 'bun run build' first.");
+  console.error("Error: dist directory not found. Please run 'pnpm run build' first.");
   process.exit(1);
 }
 
@@ -77,7 +77,7 @@ for (const pkgName of Object.keys(packageJsons[libDir].optionalDependencies).fil
   const nativeDir = join(projectRoot, "node_modules", pkgName);
   if (!existsSync(nativeDir)) {
     console.error(`Error: Native package directory not found: ${nativeDir}`);
-    console.error("Please run 'bun run build:native' first.");
+    console.error("Please run 'pnpm run build:native' first.");
     process.exit(1);
   }
   packageJsons[nativeDir] = JSON.parse(readFileSync(join(nativeDir, "package.json"), "utf8"));

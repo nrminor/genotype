@@ -35,7 +35,7 @@
     "emitDecoratorMetadata": true,
     "experimentalDecorators": true,
     "lib": ["ES2022", "DOM"],
-    "types": ["bun", "node"],
+    "types": ["node"],
     "paths": {
       "@genotype/core/*": ["./src/*"],
       "@genotype/engine-wasm": ["./src/backend/engine-wasm.d.ts"]

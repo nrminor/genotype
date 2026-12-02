@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+#MISE description="Run the existing Deno Vitest smoke tests"
+set -euo pipefail
+cd "${MISE_PROJECT_ROOT}/packages/core"
+vitest_version=$(node -p 'require("../../package.json").devDependencies.vitest')
+deno run -A "npm:vitest@$vitest_version" run --config ../../vitest.config.ts test/matchers.test.ts
+deno run -A "npm:vitest@$vitest_version" run --config ../../vitest.config.ts test/operations/faidx.test.ts

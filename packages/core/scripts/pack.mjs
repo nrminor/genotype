@@ -1,4 +1,4 @@
-import { spawnSync } from "bun";
+import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, rmSync, statSync } from "fs";
 import { dirname, join, resolve } from "path";
 import process from "process";
@@ -18,7 +18,7 @@ const verbose = args.includes("--verbose");
 
 if (!skipBuild) {
   console.log("Building packages first...");
-  const buildResult = spawnSync("bun", ["run", "build"], {
+  const buildResult = spawnSync("pnpm", ["run", "build"], {
     cwd: packageRoot,
     stdio: "inherit",
   });
@@ -31,7 +31,7 @@ if (!skipBuild) {
 
 const libDir = join(packageRoot, "dist");
 if (!existsSync(libDir)) {
-  console.error("Error: dist directory not found. Please run 'bun run build' first.");
+  console.error("Error: dist directory not found. Please run 'pnpm run build' first.");
   process.exit(1);
 }
 
@@ -172,7 +172,7 @@ if (packedFiles.length > 0) {
   console.log("  tar -tzf packed/<filename>.tgz    # List contents");
   console.log("  tar -xzf packed/<filename>.tgz    # Extract contents");
   console.log("\nTo publish these packages, run:");
-  console.log("  bun run publish");
+  console.log("  pnpm run publish");
 }
 
 if (errors.length > 0) {

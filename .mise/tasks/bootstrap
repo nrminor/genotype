@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+#MISE description="Install workspace dependencies from the frozen lockfile"
+set -euo pipefail
+expected=$(node -p 'require("./package.json").packageManager')
+actual="pnpm@$(mise current pnpm)"
+if [[ "$actual" != "$expected" ]]; then
+  printf 'pnpm pin mismatch: package.json requires %s, mise provides %s\n' "$expected" "$actual" >&2
+  exit 1
+fi
+pnpm install --frozen-lockfile

@@ -5,12 +5,17 @@
 # Package management and tooling config
 !/.gitignore
 !/package.json
-!/bun.lock
+!/pnpm-lock.yaml
+!/pnpm-workspace.yaml
+!/mise.toml
+!/mise.lock
+!/.mise/
+!/.mise/tasks/
+!/.mise/tasks/*
 !/tsconfig.json
 !/vitest.config.ts
 !/.oxlintrc.json
 !/.oxfmtrc.json
-!/justfile
 
 # === RUST WORKSPACE ===
 # Workspace configuration

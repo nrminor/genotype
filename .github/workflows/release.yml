@@ -20,38 +20,20 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Setup Bun
-        uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: latest
+      - name: Setup mise
+        uses: jdx/mise-action@v2
 
       - name: Setup Rust toolchain
-        uses: dtolnay/rust-toolchain@efa25f7f19611383d5b0ccf2d1c8914531636bf9
-        with:
-          toolchain: nightly-2026-03-05
-          targets: wasm32-unknown-unknown
-
-      - name: Install wasm-pack
-        run: curl https://rustwasm.github.io/wasm-pack/installer/init.sh -sSf | sh
+        run: rustup show active-toolchain
 
       - name: Cache Rust dependencies
         uses: Swatinem/rust-cache@v2
 
       - name: Install dependencies
-        run: bun install --frozen-lockfile
+        run: mise run bootstrap
 
       - name: Run validation
-        run: bun run validate
-
-      - name: Build project
-        run: bun run build
-
-      # Commented out until examples are ready
-      # - name: Build examples
-      #   run: |
-      #     mkdir -p examples/dist
-      #     # Build example scripts that demonstrate library usage
-      #     bun run build:examples
+        run: mise run validate
 
       - name: Create distribution archive
         run: |
@@ -188,12 +170,8 @@ jobs:
 
           ### 🧬 Usage
 
-          ```bash
-          bun add github:nrminor/genotype@${{ steps.version.outputs.tag }}
-          ```
-
           ```typescript
-          import { seqops } from "genotype";
+          import { seqops } from "@genotype/core";
 
           const results = await seqops(sequences)
             .filter({ minLength: 100 })

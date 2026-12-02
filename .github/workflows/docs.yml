@@ -7,9 +7,6 @@ on:
 permissions:
   contents: write
 
-env:
-  RUST_TOOLCHAIN: nightly-2026-03-05
-
 jobs:
   generate-docs:
     name: Generate and Deploy Documentation
@@ -18,31 +15,26 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Setup Bun
-        uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: latest
+      - name: Setup mise
+        uses: jdx/mise-action@v2
 
       - name: Setup Rust toolchain
-        uses: dtolnay/rust-toolchain@efa25f7f19611383d5b0ccf2d1c8914531636bf9
-        with:
-          toolchain: ${{ env.RUST_TOOLCHAIN }}
-          targets: wasm32-unknown-unknown
-
-      - name: Install wasm-pack
-        run: curl https://rustwasm.github.io/wasm-pack/installer/init.sh -sSf | sh
+        run: rustup show active-toolchain
 
       - name: Cache Rust dependencies
         uses: Swatinem/rust-cache@v2
 
       - name: Install dependencies
-        run: bun install --frozen-lockfile
+        run: mise run bootstrap
+
+      - name: Build wasm module
+        run: mise run build-wasm-dev
 
       - name: Build project
-        run: bun run build:lib
+        run: mise run build-lib
 
       - name: Generate documentation
-        run: bun run docs
+        run: mise run docs
 
       - name: Deploy to rendered-docs branch
         uses: peaceiris/actions-gh-pages@v4

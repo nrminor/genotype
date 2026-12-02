@@ -47,7 +47,7 @@ const tsconfigBuild = {
     rootDir: "./src",
     noEmit: false,
     lib: ["ES2022", "DOM"],
-    types: ["bun", "node"],
+    types: ["node"],
     paths: {
       "@genotype/core": ["../core/dist/index.d.ts"],
       "@genotype/core/seqops": ["../core/dist/operations/index.d.ts"],
@@ -62,7 +62,7 @@ const tsconfigBuild = {
 
 writeFileSync(tsconfigBuildPath, JSON.stringify(tsconfigBuild, null, 2));
 
-const tsc = spawnSync("bunx", ["tsc", "-p", tsconfigBuildPath], {
+const tsc = spawnSync("tsc", ["-p", tsconfigBuildPath], {
   cwd: packageRoot,
   stdio: "inherit",
 });

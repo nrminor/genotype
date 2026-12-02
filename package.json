@@ -1,37 +1,34 @@
 {
   "name": "genotype-monorepo",
   "private": true,
-  "workspaces": [
-    "packages/*"
-  ],
   "scripts": {
-    "build": "bun run --cwd packages/core build && bun run --cwd packages/tabular build && bun run --cwd packages/parquet build",
-    "build:lib": "bun run --cwd packages/core build:lib && bun run --cwd packages/tabular build && bun run --cwd packages/parquet build",
-    "build:native": "bun run --cwd packages/core build:native",
-    "build:native:dev": "bun run --cwd packages/core build:native:dev",
-    "build:publish-artifacts": "bun run scripts/build-publish-artifacts.mjs",
-    "build:wasm": "bun run --cwd packages/core build:wasm",
-    "build:wasm:dev": "bun run --cwd packages/core build:wasm:dev",
-    "check": "bun run typecheck && bun run lint && bun run lint:rust && bun run test && bun run build",
-    "check:consumer:external": "bun run scripts/consumer-check.mjs",
+    "build": "pnpm -C packages/core run build && pnpm -C packages/tabular run build && pnpm -C packages/parquet run build",
+    "build:lib": "pnpm -C packages/core run build:lib && pnpm -C packages/tabular run build && pnpm -C packages/parquet run build",
+    "build:native": "pnpm -C packages/core run build:native",
+    "build:native:dev": "pnpm -C packages/core run build:native:dev",
+    "build:publish-artifacts": "node scripts/build-publish-artifacts.mjs",
+    "build:wasm": "pnpm -C packages/core run build:wasm",
+    "build:wasm:dev": "pnpm -C packages/core run build:wasm:dev",
+    "check": "pnpm run typecheck && pnpm run lint && pnpm run lint:rust && pnpm run test && pnpm run build",
+    "check:consumer:external": "node scripts/consumer-check.mjs",
     "clean": "rm -rf dist && rm -rf packages/core/dist && rm -rf packages/tabular/dist && rm -rf packages/parquet/dist && rm -rf crates/wasm-adapter/pkg && cargo clean",
     "clean:rust": "cargo clean",
-    "docs": "bun run --cwd packages/core docs",
-    "format": "bunx oxfmt",
-    "format:check": "bunx oxfmt --check",
+    "docs": "pnpm -C packages/core run docs",
+    "format": "oxfmt",
+    "format:check": "oxfmt --check",
     "format:rust": "cargo fmt",
-    "lint": "bun run --cwd packages/core lint",
-    "lint:fix": "bun run --cwd packages/core lint:fix",
+    "lint": "pnpm -C packages/core run lint",
+    "lint:fix": "pnpm -C packages/core run lint:fix",
     "lint:rust": "cargo clippy --all-targets -- -D warnings",
-    "lint:types": "bun run --cwd packages/core lint:types",
+    "lint:types": "pnpm -C packages/core run lint:types",
     "prepare": "effect-language-service patch",
-    "test": "bun run --cwd packages/core test && bun run --cwd packages/tabular test && bun run --cwd packages/parquet test",
+    "test": "pnpm -C packages/core run test && pnpm -C packages/tabular run test && pnpm -C packages/parquet run test",
     "test:coverage": "cd packages/core && vitest run --config ../../vitest.config.ts --coverage test/",
     "test:watch": "cd packages/core && vitest --config ../../vitest.config.ts --watch test/",
-    "test:rust": "cargo test",
-    "typecheck": "bun run --cwd packages/core typecheck && bun run --cwd packages/tabular typecheck && bun run --cwd packages/parquet typecheck",
-    "validate": "bun run check",
-    "validate:full": "bun run typecheck && bun run lint && bun run test && bun run test:rust && bun run lint:rust && bun run build"
+    "test:rust": "cargo test --workspace",
+    "typecheck": "pnpm -C packages/core run typecheck && pnpm -C packages/tabular run typecheck && pnpm -C packages/parquet run typecheck",
+    "validate": "pnpm run check",
+    "validate:full": "pnpm run typecheck && pnpm run lint && pnpm run test && pnpm run test:rust && pnpm run lint:rust && pnpm run build"
   },
   "devDependencies": {
     "@effect/language-service": "^0.85.1",
@@ -45,5 +42,6 @@
     "typescript-language-server": "^5.1.3",
     "vitest": "4.1.6",
     "vscode-langservers-extracted": "4.10.0"
-  }
+  },
+  "packageManager": "pnpm@12.25.1"
 }

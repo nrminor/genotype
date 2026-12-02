@@ -67,20 +67,14 @@ worker.once("message", async (message) => {
 });
 `;
 
-const runtimes = [{ name: "Node", command: process.execPath }];
-if (process.env.GENOTYPE_TEST_BUN_NATIVE === "1") {
-  runtimes.push({ name: "Bun", command: "bun" });
-}
-const cases = runtimes.flatMap((runtime) =>
-  ["idle", "queued"].map((mode) => ({ ...runtime, mode }))
-);
+const cases = ["idle", "queued"];
 
 test.each(cases)(
-  "cleans up native sorter when its $name worker exits ($mode)",
-  async ({ command, mode }) => {
+  "cleans up native sorter when its Node worker exits (%s)",
+  async (mode) => {
     const dir = await mkdtemp(join(tmpdir(), "genotype-sort-shutdown-"));
     try {
-      await run(command, ["-e", child, worker, loader, dir, mode], { timeout: 8000 });
+      await run(process.execPath, ["-e", child, worker, loader, dir, mode], { timeout: 8000 });
       expect(await readdir(dir)).toEqual([]);
     } finally {
       await rm(dir, { recursive: true, force: true });

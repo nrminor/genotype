@@ -35,7 +35,7 @@
     "emitDecoratorMetadata": true,
     "experimentalDecorators": true,
     "lib": ["ES2022", "DOM"],
-    "types": ["bun", "node"],
+    "types": ["node"],
     "paths": {
       "@genotype/core": ["../core/src/index.ts"],
       "@genotype/core/seqops": ["../core/src/operations/index.ts"],

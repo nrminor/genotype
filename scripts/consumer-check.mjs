@@ -17,10 +17,8 @@ const run = (command, args, cwd = projectRoot) => {
 };
 
 console.log("Building publish artifacts (core/tabular/parquet)...");
-run("bun", ["run", "--cwd", "packages/core", "build"]);
-run("bun", ["run", "--cwd", "packages/tabular", "build"]);
-run("bun", ["run", "--cwd", "packages/parquet", "build"]);
-run("bun", ["run", "build:publish-artifacts"]);
+run("pnpm", ["run", "build"]);
+run("pnpm", ["run", "build:publish-artifacts"]);
 
 const packageDirs = Object.fromEntries(
   readdirSync(publishRoot, { withFileTypes: true })
@@ -38,7 +36,7 @@ const tarballName = (packageName) => packageName.replace(/^@/, "").replaceAll("/
 console.log("Packing tarballs...");
 for (const [packageName, packageDir] of Object.entries(packageDirs)) {
   const tarball = join(artifactsDir, `${tarballName(packageName)}.tgz`);
-  run("bun", ["pm", "pack", "--filename", tarball], packageDir);
+  run("pnpm", ["--ignore-workspace", "pack", "--out", tarball], packageDir);
   packageTarballs.set(packageName, tarball);
 }
 
@@ -69,13 +67,16 @@ const writeConsumerPackageJson = (consumerDir, extraDependencies = {}) => {
     "@genotype/engine-wasm": `file:${requireTarball("@genotype/engine-wasm")}`,
     ...extraDependencies,
   };
-  packageJson.overrides = {
+  const overrides = {
     "@genotype/core": packageJson.dependencies["@genotype/core"],
     "@genotype/tabular": packageJson.dependencies["@genotype/tabular"],
     "@genotype/parquet": packageJson.dependencies["@genotype/parquet"],
     "@genotype/engine-wasm": packageJson.dependencies["@genotype/engine-wasm"],
     ...extraDependencies,
   };
+  // JSON is valid YAML. Match the workspace policy for this optional accelerator.
+  const installConfig = { overrides, allowBuilds: { "msgpackr-extract": false } };
+  writeFileSync(join(consumerDir, "pnpm-workspace.yaml"), JSON.stringify(installConfig));
   writeFileSync(join(consumerDir, "package.json"), `${JSON.stringify(packageJson, null, 2)}\n`);
 };
 
@@ -84,9 +85,9 @@ const runConsumer = (label, extraDependencies, scripts) => {
   cpSync(templateDir, consumerDir, { recursive: true });
   writeConsumerPackageJson(consumerDir, extraDependencies);
   console.log(`Running ${label} consumer check in ${consumerDir}`);
-  run("bun", ["install", "--force"], consumerDir);
+  run("pnpm", ["install", "--no-frozen-lockfile"], consumerDir);
   for (const script of scripts) {
-    run("bun", ["run", script], consumerDir);
+    run("pnpm", ["run", script], consumerDir);
   }
 };
 

@@ -5,7 +5,6 @@
 [![Docs Build Status](https://github.com/nrminor/genotype/actions/workflows/docs.yml/badge.svg)](https://github.com/nrminor/genotype/actions/workflows/docs.yml)
 [![Docs Site](https://img.shields.io/badge/docs-TypeDoc-blue.svg)](https://nrminor.github.io/genotype/)
 [![TypeScript](https://img.shields.io/badge/TypeScript-5.5+-blue.svg)](https://www.typescriptlang.org/)
-[![Bun v1.2.21](https://img.shields.io/badge/Bun-000?logo=bun&logoColor=fff)](#)
 [![Rust Nightly](https://img.shields.io/badge/Rust-%23000000.svg?e&logo=rust&logoColor=white)](#)
 [![WebAssembly](https://img.shields.io/badge/WebAssembly-654FF0?logo=webassembly&logoColor=fff)](#)
 [![License](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
@@ -84,13 +83,25 @@ bioinformatic processing programs is what GenoType is all about.
 ## Installation
 
 > [!WARNING]
-> GenoType is not available on NPM yet, so the following will not work. Instead,
-> if you're using bun, you can add it from source (again, at your own risk) into
-> your own project with `bun add github:nrminor/genotype`.
+> GenoType is not published to npm yet. Installed-package support is still
+> being qualified.
+
+## Development
+
+Install [mise](https://mise.jdx.dev/), rustup, and a native compiler toolchain
+(Xcode Command Line Tools on macOS or a C/C++ compiler and linker on Linux).
+From a clean checkout:
 
 ```bash
-bun add @nrminor/genotype
+mise trust
+mise install
+mise run bootstrap
+mise run validate-full
 ```
+
+Run `mise tasks` to list the shared local and CI commands. After building,
+`mise run docs` generates TypeDoc and `mise run build-publish-artifacts`
+stages npm artifacts without publishing them.
 
 ## Real-World Examples
 

@@ -13,14 +13,12 @@ use spillover::sorter::{BufferError, ChunkBuffer, StageInput};
 use spillover_bio::{InMemoryBuilder, SeqRecordArena, SeqRecordView};
 
 use super::{
-    output_fields, packed, score::ScoreOrder, sort_error, visit_input, AdjacentRecords, DedupBy,
-    NameMode, RawOrder, SortBy, SortFormat,
+    output_fields, packed, score::ScoreOrder, sort_error, AdjacentRecords, DedupBy, NameMode,
+    RawOrder, SortBy, SortFormat, SortInput, SortOutputBatch,
 };
 use crate::{fastq::FastqBatch, EngineError};
 
-const OUTPUT_BYTES: usize = 4 * 1024 * 1024;
 const OUTPUT_RECORDS: u32 = 8192;
-const ROW_OFFSETS_BYTES: usize = 4 * size_of::<u32>();
 
 enum Command {
     Push(FastqBatch),
@@ -67,7 +65,10 @@ impl MemorySequenceSorter {
     ) -> Result<Self, EngineError> {
         by.validate_format(format)?;
         let exchange = Rc::new(RefCell::new(Exchange::default()));
-        let traversal = Box::pin(run(Rc::clone(&exchange), format, by, descending, dedup));
+        let traversal = MemorySortTraversal {
+            exchange: Rc::clone(&exchange),
+        };
+        let traversal = Box::pin(traversal.run(format, by, descending, dedup));
         Ok(Self {
             traversal: Some(traversal),
             exchange,
@@ -151,67 +152,119 @@ impl MemorySequenceSorter {
     }
 }
 
-async fn next_command(exchange: &RefCell<Exchange>) -> Command {
-    poll_fn(|_| match exchange.borrow_mut().command.take() {
-        Some(command) => Poll::Ready(command),
-        None => Poll::Pending,
-    })
-    .await
+// Own the continuation side of the exchange. The handle polls it once per call.
+struct MemorySortTraversal {
+    exchange: Rc<RefCell<Exchange>>,
 }
 
-async fn run(
-    exchange: Rc<RefCell<Exchange>>,
-    format: SortFormat,
-    by: SortBy,
-    descending: bool,
-    dedup: Option<DedupBy>,
-) -> Result<Option<FastqBatch>, EngineError> {
-    let mut arena = SeqRecordArena::new();
-    let mut header = Vec::new();
-    loop {
-        match next_command(&exchange).await {
-            Command::Push(batch) => {
-                visit_input(&batch, format, NameMode::Raw, &mut header, |row| {
-                    arena
-                        .insert(&row, |_, _| Ok::<(), BufferError>(()))
-                        .map_err(sort_error)
-                })?;
+impl MemorySortTraversal {
+    async fn receive(&self) -> Command {
+        poll_fn(|_| match self.exchange.borrow_mut().command.take() {
+            Some(command) => Poll::Ready(command),
+            None => Poll::Pending,
+        })
+        .await
+    }
+
+    async fn run(
+        self,
+        format: SortFormat,
+        by: SortBy,
+        descending: bool,
+        dedup: Option<DedupBy>,
+    ) -> Result<Option<FastqBatch>, EngineError> {
+        let mut arena = SeqRecordArena::new();
+        {
+            let mut input = SortInput::new(format, NameMode::Raw);
+            loop {
+                match self.receive().await {
+                    Command::Push(batch) => {
+                        input.push_batch(&batch, |row| {
+                            arena
+                                .insert(&row, |_, _| Ok::<(), BufferError>(()))
+                                .map_err(sort_error)
+                        })?;
+                    }
+                    Command::Finish => break,
+                    Command::Read(_) => return Err(invalid("input has not finished")),
+                }
             }
-            Command::Finish => break,
-            Command::Read(_) => return Err(invalid("input has not finished")),
+        }
+        let records = (&mut arena).items();
+        match by {
+            SortBy::Raw(by) => {
+                let output = InMemoryBuilder::new()
+                    .sort_by(RawOrder {
+                        by,
+                        descending,
+                        names: NameMode::Raw,
+                    })
+                    .build_from(records)
+                    .finish()
+                    .map(infallible);
+                self.drain(output, dedup).await
+            }
+            SortBy::Scored(by) => {
+                let order = ScoreOrder { descending, by };
+                let scored = records
+                    .into_iter()
+                    .map(|row| (order.score(&row), row))
+                    .collect();
+                let output = spillover::InMemoryBuilder::new()
+                    .sort_by(order)
+                    .build_from(scored)
+                    .finish()
+                    .map(|row| infallible(row).1);
+                self.drain(output, dedup).await
+            }
+            SortBy::Illumina => {
+                self.drain(packed::sort::<38>(records, descending), dedup)
+                    .await
+            }
+            SortBy::PairedEnd => {
+                self.drain(packed::sort::<64>(records, descending), dedup)
+                    .await
+            }
+            SortBy::LongRead => {
+                self.drain(packed::sort::<128>(records, descending), dedup)
+                    .await
+            }
         }
     }
-    drop(header);
-    let records = (&mut arena).items();
-    match by {
-        SortBy::Raw(by) => {
-            let output = InMemoryBuilder::new()
-                .sort_by(RawOrder {
-                    by,
-                    descending,
-                    names: NameMode::Raw,
-                })
-                .build_from(records)
-                .finish()
-                .map(infallible);
-            drain(&exchange, output, dedup).await
+
+    async fn drain<'a>(
+        &self,
+        records: impl Iterator<Item = SeqRecordView<'a>>,
+        dedup: Option<DedupBy>,
+    ) -> Result<Option<FastqBatch>, EngineError> {
+        let mut dedup = dedup.map(AdjacentRecords::new);
+        let mut records = records.peekable();
+
+        loop {
+            let Command::Read(limit) = self.receive().await else {
+                return Err(invalid("input has already finished"));
+            };
+            let mut batch = SortOutputBatch::default();
+            while let Some(row) = records.peek() {
+                let fields = output_fields(row, NameMode::Raw)?;
+                let row_bytes = SortOutputBatch::row_bytes(fields).unwrap_or(usize::MAX);
+                if batch.needs_rollover(row_bytes) {
+                    break;
+                }
+                let accepted = dedup.as_mut().is_none_or(|filter| filter.accept(fields));
+                if accepted {
+                    batch.push(fields, row_bytes)?;
+                }
+                records.next();
+                if batch.is_full(limit) {
+                    break;
+                }
+            }
+            if records.peek().is_none() {
+                return Ok(batch.into_batch());
+            }
+            self.exchange.borrow_mut().output = batch.into_batch();
         }
-        SortBy::Scored(by) => {
-            let order = ScoreOrder { descending, by };
-            let scored = records
-                .into_iter()
-                .map(|row| (order.score(&row), row))
-                .collect();
-            let output = spillover::InMemoryBuilder::new()
-                .sort_by(order)
-                .build_from(scored)
-                .finish()
-                .map(|row| infallible(row).1);
-            drain(&exchange, output, dedup).await
-        }
-        SortBy::Illumina => drain(&exchange, packed::sort::<38>(records, descending), dedup).await,
-        SortBy::PairedEnd => drain(&exchange, packed::sort::<64>(records, descending), dedup).await,
-        SortBy::LongRead => drain(&exchange, packed::sort::<128>(records, descending), dedup).await,
     }
 }
 
@@ -219,45 +272,6 @@ fn infallible<T>(result: Result<T, Infallible>) -> T {
     match result {
         Ok(row) => row,
         Err(never) => match never {},
-    }
-}
-
-async fn drain<'a>(
-    exchange: &RefCell<Exchange>,
-    records: impl Iterator<Item = SeqRecordView<'a>>,
-    dedup: Option<DedupBy>,
-) -> Result<Option<FastqBatch>, EngineError> {
-    let mut dedup = dedup.map(AdjacentRecords::new);
-    let mut records = records.peekable();
-
-    loop {
-        let Command::Read(limit) = next_command(exchange).await else {
-            return Err(invalid("input has already finished"));
-        };
-        let mut batch = FastqBatch::empty();
-        let mut bytes = ROW_OFFSETS_BYTES;
-        while let Some(row) = records.peek() {
-            let fields = output_fields(row, NameMode::Raw)?;
-            let extra = fields.iter().fold(ROW_OFFSETS_BYTES, |size, field| {
-                size.saturating_add(field.len())
-            });
-            if batch.count != 0 && bytes.saturating_add(extra) > OUTPUT_BYTES {
-                break;
-            }
-            let accepted = dedup.as_mut().is_none_or(|filter| filter.accept(fields));
-            if accepted {
-                batch.push_row(fields)?;
-                bytes = bytes.saturating_add(extra);
-            }
-            records.next();
-            if batch.count == limit || bytes >= OUTPUT_BYTES {
-                break;
-            }
-        }
-        if records.peek().is_none() {
-            return Ok((batch.count != 0).then_some(batch));
-        }
-        exchange.borrow_mut().output = Some(batch);
     }
 }
 

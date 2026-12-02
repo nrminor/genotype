@@ -15,8 +15,8 @@ use std::{
 use genotype_engine::{
     fastq::FastqBatch as EngineBatch,
     sequence_sort::{
-        DedupBy, FastqSequenceSortOptions, FastqSequenceSorter as EngineSorter,
-        MemorySequenceSorter, RunCodecs, SeqRecordArena, SortBy, SortFormat,
+        AdjacentRecords, DedupBy, FastqSequenceSortOptions, FastqSequenceSorter as EngineSorter,
+        MemorySequenceSorter, RunCodecs, SeqRecordArena, SortBy, SortFormat, SortOutputBatch,
     },
     EngineError,
 };
@@ -28,13 +28,12 @@ use napi_derive::napi;
 
 use crate::fastq::FastqBatch;
 
-const OUTPUT_BYTES: usize = 4 * 1024 * 1024;
 const OUTPUT_RECORDS: u32 = 8192;
 
 type Response = Either<(), Option<FastqBatch>>;
 type Resolver = Box<dyn FnOnce(Env) -> napi::Result<Response> + Send>;
 type Reply = JsDeferred<Response, Resolver>;
-type EnvironmentWorkers = Rc<RefCell<Vec<Weak<Worker>>>>;
+type EnvironmentWorkers = Rc<RefCell<Vec<Weak<SortWorker>>>>;
 
 thread_local! {
     static WORKERS: RefCell<HashMap<usize, EnvironmentWorkers>> = RefCell::default();
@@ -61,13 +60,13 @@ struct State {
 }
 
 #[derive(Default)]
-struct Worker {
+struct SortWorker {
     state: Mutex<State>,
     changed: Condvar,
     closing: AtomicBool,
 }
 
-impl Worker {
+impl SortWorker {
     fn lock(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -136,7 +135,7 @@ impl Worker {
 
         if let Some(reply) = reply {
             match result {
-                Err(error) => reply.reject(napi_error(&error)),
+                Err(error) => reply.reject(engine_error_to_napi(&*error)),
                 Ok(batch) => resolve_read(reply, batch),
             }
         }
@@ -148,47 +147,16 @@ impl Worker {
     }
 }
 
-fn register_worker(env: &Env, worker: &Arc<Worker>) -> napi::Result<()> {
-    let key = env.raw().addr();
-    WORKERS.with(|workers| {
-        let mut workers = workers.borrow_mut();
-        let active = if let Some(active) = workers.get(&key) {
-            Rc::clone(active)
-        } else {
-            let active = EnvironmentWorkers::default();
-            env.add_env_cleanup_hook(Rc::clone(&active), move |active| {
-                for worker in active.borrow().iter().filter_map(Weak::upgrade) {
-                    worker.request_close();
-                    let mut state = worker.lock();
-                    while !state.stopped {
-                        state = worker.wait(state);
-                    }
-                }
-                let _ = WORKERS.try_with(|workers| workers.borrow_mut().remove(&key));
-            })?;
-            workers.insert(key, Rc::clone(&active));
-            active
-        };
-        let mut active = active.borrow_mut();
-        active.retain(|weak| weak.upgrade().is_some_and(|worker| !worker.lock().stopped));
-        active.push(Arc::downgrade(worker));
-        Ok(())
-    })
-}
-
 fn invalid_transition() -> EngineError {
     EngineError::InvalidArgument("invalid sequence sort lifecycle transition".into())
 }
 
-fn napi_error(error: &EngineError) -> Error {
-    fn convert(error: &dyn std::error::Error) -> Error {
-        let mut result = Error::from_reason(error.to_string());
-        if let Some(cause) = error.source() {
-            result.set_cause(convert(cause));
-        }
-        result
+fn engine_error_to_napi(error: &dyn std::error::Error) -> Error {
+    let mut result = Error::from_reason(error.to_string());
+    if let Some(cause) = error.source() {
+        result.set_cause(engine_error_to_napi(cause));
     }
-    convert(error)
+    result
 }
 
 fn resolve_ack(reply: Reply) {
@@ -201,7 +169,7 @@ fn resolve_read(reply: Reply, batch: Option<EngineBatch>) {
 
 #[napi]
 pub struct FastqSequenceSorter {
-    worker: Arc<Worker>,
+    worker: Arc<SortWorker>,
 }
 
 #[napi(object)]
@@ -224,10 +192,21 @@ pub struct FastqSequenceSorterConfig {
     pub codec: Option<FastqRunCodecConfig>,
 }
 
-#[napi]
-impl FastqSequenceSorter {
-    #[napi(factory)]
-    pub fn create(env: Env, config: FastqSequenceSorterConfig) -> napi::Result<Self> {
+enum SortPlan {
+    Memory {
+        format: SortFormat,
+        by: SortBy,
+        descending: bool,
+        dedup: Option<DedupBy>,
+    },
+    External {
+        options: FastqSequenceSortOptions,
+        dedup: Option<DedupBy>,
+    },
+}
+
+impl FastqSequenceSorterConfig {
+    fn into_plan(self) -> napi::Result<SortPlan> {
         let FastqSequenceSorterConfig {
             order,
             memory_budget,
@@ -238,7 +217,7 @@ impl FastqSequenceSorter {
             by,
             quality_encoding,
             codec,
-        } = config;
+        } = self;
         let descending = match order.as_str() {
             "asc" => false,
             "desc" => true,
@@ -265,9 +244,25 @@ impl FastqSequenceSorter {
         }
         let encoding = quality_encoding.as_deref().unwrap_or("phred33");
         let by = SortBy::parse(by.as_deref().unwrap_or("sequence"), encoding)
-            .map_err(|error| napi_error(&error))?;
+            .map_err(|error| engine_error_to_napi(&error))?;
         by.validate_format(format)
-            .map_err(|error| napi_error(&error))?;
+            .map_err(|error| engine_error_to_napi(&error))?;
+
+        let dedup = dedup
+            .as_deref()
+            .map(DedupBy::parse)
+            .transpose()
+            .map_err(|error| engine_error_to_napi(&error))?;
+
+        if memory {
+            return Ok(SortPlan::Memory {
+                format,
+                by,
+                descending,
+                dedup,
+            });
+        }
+
         let codecs = if let Some(codec) = codec {
             RunCodecs::parse(
                 codec.sequence.as_deref().unwrap_or("raw"),
@@ -276,36 +271,29 @@ impl FastqSequenceSorter {
                 by,
                 encoding,
             )
-            .map_err(|error| napi_error(&error))?
+            .map_err(|error| engine_error_to_napi(&error))?
         } else {
             RunCodecs::default()
         };
-        let options = FastqSequenceSortOptions {
-            descending,
-            by,
-            codecs,
-            memory_budget: memory_budget.unwrap_or(1024 * 1024 * 1024) as usize,
-            temp_dir: temp_dir.map(PathBuf::from),
-            dedup: dedup
-                .as_deref()
-                .map(DedupBy::parse)
-                .transpose()
-                .map_err(|error| napi_error(&error))?,
-        };
-        let worker = Arc::new(Worker::default());
-        register_worker(&env, &worker)?;
-        let backing = Arc::clone(&worker);
-        thread::Builder::new()
-            .name("genotype-fastq-sort".into())
-            .spawn(move || {
-                let result = if memory {
-                    run_memory(&backing, format, &options)
-                } else {
-                    run(&backing, options)
-                };
-                backing.finish(result);
-            })
-            .map_err(|error| Error::from_reason(error.to_string()))?;
+        Ok(SortPlan::External {
+            options: FastqSequenceSortOptions {
+                descending,
+                by,
+                codecs,
+                memory_budget: memory_budget.unwrap_or(1024 * 1024 * 1024) as usize,
+                temp_dir: temp_dir.map(PathBuf::from),
+            },
+            dedup,
+        })
+    }
+}
+
+#[napi]
+impl FastqSequenceSorter {
+    #[napi(factory)]
+    pub fn create(env: Env, config: FastqSequenceSorterConfig) -> napi::Result<Self> {
+        let plan = config.into_plan()?;
+        let worker = SortWorker::spawn(env, plan)?;
         Ok(Self { worker })
     }
 
@@ -404,9 +392,9 @@ impl FastqSequenceSorter {
         let mut state = self.worker.lock();
         self.worker
             .check_open()
-            .map_err(|error| napi_error(&error))?;
+            .map_err(|error| engine_error_to_napi(&error))?;
         if let Some(error) = &state.failure {
-            return Err(napi_error(error));
+            return Err(engine_error_to_napi(error.as_ref()));
         }
         if state.reply.is_some() {
             return Err(Error::from_reason(
@@ -414,7 +402,7 @@ impl FastqSequenceSorter {
             ));
         }
         if reading != state.ready {
-            return Err(napi_error(&invalid_transition()));
+            return Err(engine_error_to_napi(&invalid_transition()));
         }
         let (reply, promise) = env.create_deferred::<Response, Resolver>()?;
         if state.released {
@@ -429,90 +417,184 @@ impl FastqSequenceSorter {
     }
 }
 
-fn run(
-    worker: &Worker,
-    options: FastqSequenceSortOptions,
-) -> Result<Option<EngineBatch>, EngineError> {
-    let mut arena = SeqRecordArena::new();
-    let mut sorter = EngineSorter::new(options, &mut arena);
-    loop {
-        match worker.receive()? {
-            Command::Push(batch) => {
-                sorter.push_batch(&batch)?;
-                worker.lock().input_storage = Some(batch);
-                worker.publish(None)?;
+impl SortWorker {
+    fn register(self: &Arc<Self>, env: &Env) -> napi::Result<()> {
+        let key = env.raw().addr();
+        WORKERS.with(|workers| {
+            let mut workers = workers.borrow_mut();
+            let active = if let Some(active) = workers.get(&key) {
+                Rc::clone(active)
+            } else {
+                let active = EnvironmentWorkers::default();
+                env.add_env_cleanup_hook(Rc::clone(&active), move |active| {
+                    for worker in active.borrow().iter().filter_map(Weak::upgrade) {
+                        worker.request_close();
+                        let mut state = worker.lock();
+                        while !state.stopped {
+                            state = worker.wait(state);
+                        }
+                    }
+                    let _ = WORKERS.try_with(|workers| workers.borrow_mut().remove(&key));
+                })?;
+                workers.insert(key, Rc::clone(&active));
+                active
+            };
+            let mut active = active.borrow_mut();
+            active.retain(|weak| weak.upgrade().is_some_and(|worker| !worker.lock().stopped));
+            active.push(Arc::downgrade(self));
+            Ok(())
+        })
+    }
+
+    fn spawn(env: Env, plan: SortPlan) -> napi::Result<Arc<Self>> {
+        let worker = Arc::new(Self::default());
+        worker.register(&env)?;
+
+        let backing = Arc::clone(&worker);
+        thread::Builder::new()
+            .name("genotype-fastq-sort".into())
+            .spawn(move || {
+                let result = match plan {
+                    SortPlan::Memory {
+                        format,
+                        by,
+                        descending,
+                        dedup,
+                    } => backing.run_memory(format, by, descending, dedup),
+                    SortPlan::External { options, dedup } => backing.run_external(options, dedup),
+                };
+                backing.finish(result);
+            })
+            .map_err(|error| Error::from_reason(error.to_string()))?;
+
+        Ok(worker)
+    }
+
+    fn run_external(
+        &self,
+        options: FastqSequenceSortOptions,
+        dedup: Option<DedupBy>,
+    ) -> Result<Option<EngineBatch>, EngineError> {
+        let output = {
+            let mut arena = SeqRecordArena::new();
+            let mut sorter = EngineSorter::new(options, &mut arena);
+
+            loop {
+                match self.receive()? {
+                    Command::Push(batch) => {
+                        sorter.push_batch(&batch)?;
+                        self.lock().input_storage = Some(batch);
+                        self.publish(None)?;
+                    }
+                    Command::Finish => break,
+                    Command::Read(_) => return Err(invalid_transition()),
+                }
             }
-            Command::Finish => break,
-            Command::Read(_) => return Err(invalid_transition()),
+
+            sorter.begin_output()?
+        };
+
+        self.acknowledge_finish()?;
+
+        let mut drain = ExternalBatchDrain::new(self, dedup);
+        output.visit(|fields| drain.accept(fields))?;
+        Ok(drain.remaining())
+    }
+
+    fn acknowledge_finish(&self) -> Result<(), EngineError> {
+        {
+            let mut state = self.lock();
+            state.ready = true;
+            state.input_storage = None;
+        }
+        self.publish(None)
+    }
+
+    fn run_memory(
+        &self,
+        format: SortFormat,
+        by: SortBy,
+        descending: bool,
+        dedup: Option<DedupBy>,
+    ) -> Result<Option<EngineBatch>, EngineError> {
+        let mut sorter = MemorySequenceSorter::new(format, by, descending, dedup)?;
+
+        loop {
+            match self.receive()? {
+                Command::Push(batch) => {
+                    sorter.push_batch(batch)?;
+                    self.publish(None)?;
+                }
+                Command::Finish => {
+                    sorter.finish_input()?;
+                    self.acknowledge_finish()?;
+                }
+                Command::Read(limit) => match sorter.read_batch(limit)? {
+                    Some(batch) => self.publish(Some(batch))?,
+                    None => return Ok(None),
+                },
+            }
+        }
+    }
+}
+
+struct ExternalBatchDrain<'a> {
+    worker: &'a SortWorker,
+    dedup: Option<AdjacentRecords>,
+    batch: SortOutputBatch,
+    limit: u32,
+}
+
+impl<'a> ExternalBatchDrain<'a> {
+    fn new(worker: &'a SortWorker, dedup: Option<DedupBy>) -> Self {
+        Self {
+            worker,
+            dedup: dedup.map(AdjacentRecords::new),
+            batch: SortOutputBatch::default(),
+            limit: 0,
         }
     }
 
-    let mut batch = EngineBatch::empty();
-    let mut limit = 0;
-    let mut bytes = 16usize;
-    sorter.finish_input(
-        || begin_output(worker),
-        || worker.check_open(),
-        |fields| {
-            let extra = fields
-                .iter()
-                .try_fold(16usize, |n, field| n.checked_add(field.len()))
-                .ok_or_else(|| {
-                    EngineError::InvalidArgument("sequence sort: output record too large".into())
-                })?;
-            if batch.count != 0 && bytes.saturating_add(extra) > OUTPUT_BYTES {
-                worker.publish(Some(std::mem::replace(&mut batch, EngineBatch::empty())))?;
-                limit = 0;
-                bytes = 16;
-            }
-            if limit == 0 {
-                let Command::Read(records) = worker.receive()? else {
-                    return Err(invalid_transition());
-                };
-                limit = records;
-            }
-            batch.push_row(fields)?;
-            bytes = bytes.saturating_add(extra);
-            if batch.count == limit || bytes >= OUTPUT_BYTES {
-                worker.publish(Some(std::mem::replace(&mut batch, EngineBatch::empty())))?;
-                limit = 0;
-                bytes = 16;
-            }
-            Ok(())
-        },
-    )?;
-    Ok((batch.count != 0).then_some(batch))
-}
-
-fn begin_output(worker: &Worker) -> Result<(), EngineError> {
-    let mut state = worker.lock();
-    state.ready = true;
-    state.input_storage = None;
-    drop(state);
-    worker.publish(None)
-}
-
-fn run_memory(
-    worker: &Worker,
-    format: SortFormat,
-    options: &FastqSequenceSortOptions,
-) -> Result<Option<EngineBatch>, EngineError> {
-    let mut sorter =
-        MemorySequenceSorter::new(format, options.by, options.descending, options.dedup)?;
-    loop {
-        match worker.receive()? {
-            Command::Push(batch) => {
-                sorter.push_batch(batch)?;
-                worker.publish(None)?;
-            }
-            Command::Finish => {
-                sorter.finish_input()?;
-                begin_output(worker)?;
-            }
-            Command::Read(limit) => match sorter.read_batch(limit)? {
-                Some(batch) => worker.publish(Some(batch))?,
-                None => return Ok(None),
-            },
+    fn accept(&mut self, fields: [&[u8]; 4]) -> Result<(), EngineError> {
+        self.worker.check_open()?;
+        if self
+            .dedup
+            .as_mut()
+            .is_some_and(|filter| !filter.accept(fields))
+        {
+            return Ok(());
         }
+
+        let row_bytes = SortOutputBatch::row_bytes(fields).ok_or_else(|| {
+            EngineError::InvalidArgument("sequence sort: output record too large".into())
+        })?;
+        if self.batch.needs_rollover(row_bytes) {
+            self.publish_batch()?;
+        }
+        if self.limit == 0 {
+            let Command::Read(records) = self.worker.receive()? else {
+                return Err(invalid_transition());
+            };
+            self.limit = records;
+        }
+
+        self.batch.push(fields, row_bytes)?;
+        if self.batch.is_full(self.limit) {
+            self.publish_batch()?;
+        }
+        Ok(())
+    }
+
+    fn publish_batch(&mut self) -> Result<(), EngineError> {
+        let batch = std::mem::take(&mut self.batch)
+            .into_batch()
+            .ok_or_else(invalid_transition)?;
+        self.worker.publish(Some(batch))?;
+        self.limit = 0;
+        Ok(())
+    }
+
+    fn remaining(self) -> Option<EngineBatch> {
+        self.batch.into_batch()
     }
 }

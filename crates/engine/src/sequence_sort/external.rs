@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 
 use dryice::{NameCodec, QualityCodec, SequenceCodec};
-use spillover::{merge::MergeConfig, SortedItemsError};
+use spillover::{merge::MergeConfig, sorter::VisitSortedItems, Sorted, SortedItemsError};
 use spillover_bio::{
     codec::RunCompatibleWith, sort::CompatibleWith, Builder, DryIceCodec, SeqRecord, SeqRecordView,
 };
@@ -12,8 +12,8 @@ use super::{
     output_fields,
     packed::PackedOrder,
     score::{ScoreOrder, StoredScoreOrder},
-    sort_error, visit_input, AdjacentRecords, DedupBy, NameMode, RawOrder, RawSortBy, ScoreBy,
-    SeqRecordArena, SortBy, SortFormat,
+    sort_error, NameMode, RawOrder, RawSortBy, ScoreBy, SeqRecordArena, SortBy, SortFormat,
+    SortInput,
 };
 use crate::{fastq::FastqBatch, EngineError};
 
@@ -94,48 +94,115 @@ pub struct FastqSequenceSortOptions {
     pub by: SortBy,
     pub memory_budget: usize,
     pub temp_dir: Option<PathBuf>,
-    pub dedup: Option<DedupBy>,
     pub codecs: RunCodecs,
 }
 
 type Visit<'a> = &'a mut dyn FnMut([&[u8]; 4]) -> Result<(), EngineError>;
-type Ready<'a> = &'a mut dyn FnMut() -> Result<(), EngineError>;
 
-enum Request<'row> {
-    Push(SeqRecordView<'row>),
-    Finish(Ready<'row>, Visit<'row>),
+trait RunInput {
+    fn push(&mut self, row: SeqRecordView<'_>) -> Result<(), EngineError>;
+    fn finish(self: Box<Self>) -> Result<Box<dyn RunOutput>, EngineError>;
 }
 
-type SortRun<'arena> = Box<dyn for<'row> FnMut(Request<'row>) -> Result<(), EngineError> + 'arena>;
+trait RunOutput {
+    fn visit(self: Box<Self>, names: NameMode, visit: Visit<'_>) -> Result<(), EngineError>;
+}
+
+impl<S> RunOutput for Sorted<S>
+where
+    S: VisitSortedItems,
+    S::Record: spillover_bio::SeqRecordParts,
+    S::Error: std::error::Error + Send + Sync + 'static,
+{
+    fn visit(self: Box<Self>, names: NameMode, visit: Visit<'_>) -> Result<(), EngineError> {
+        self.items()
+            .try_for_each(|row| visit(output_fields(row, names)?))
+            .map_err(|error| match error {
+                SortedItemsError::Source(error) => sort_error(error),
+                SortedItemsError::Sink(error) => error,
+            })
+    }
+}
+
+struct ConcreteRun<S, P, F> {
+    sorter: S,
+    push: P,
+    finish: F,
+}
+
+impl<S, P, F, O> RunInput for ConcreteRun<S, P, F>
+where
+    P: FnMut(&mut S, SeqRecordView<'_>) -> Result<(), EngineError>,
+    F: FnOnce(S) -> Result<O, EngineError>,
+    O: RunOutput + 'static,
+{
+    fn push(&mut self, row: SeqRecordView<'_>) -> Result<(), EngineError> {
+        (self.push)(&mut self.sorter, row)
+    }
+
+    fn finish(self: Box<Self>) -> Result<Box<dyn RunOutput>, EngineError> {
+        let output = (self.finish)(self.sorter)?;
+        Ok(Box::new(output))
+    }
+}
+
+impl<S, P, F, O> ConcreteRun<S, P, F>
+where
+    P: FnMut(&mut S, SeqRecordView<'_>) -> Result<(), EngineError>,
+    F: FnOnce(S) -> Result<O, EngineError>,
+{
+    fn new(sorter: S, push: P, finish: F) -> Self {
+        Self {
+            sorter,
+            push,
+            finish,
+        }
+    }
+}
+
+/// Adapt a concrete keyed or unkeyed Spillover sorter to the two erased phases.
+/// The prepared output owns its merge resources and must not borrow the arena.
+macro_rules! erase_run {
+    ($sorter:expr) => {
+        Box::new(ConcreteRun::new(
+            $sorter,
+            |sorter, row| sorter.push(&row).map_err(sort_error),
+            |sorter| sorter.finish().map_err(sort_error),
+        ))
+    };
+}
 
 /// An external sorter holding one arena loan for input and spilling.
 pub struct FastqSequenceSorter<'arena> {
-    run: SortRun<'arena>,
-    header: Vec<u8>,
+    runs: Box<dyn RunInput + 'arena>,
+    input: SortInput,
+}
+
+/// Prepared external output. Owns the spill runs, not the input arena.
+pub struct ExternalSortOutput {
+    runs: Box<dyn RunOutput>,
     names: NameMode,
-    dedup: Option<AdjacentRecords>,
+}
+
+impl ExternalSortOutput {
+    /// Visit every decoded row, consuming the prepared output.
+    ///
+    /// # Errors
+    /// A run cannot be read or the visitor returns an error.
+    pub fn visit(
+        self,
+        mut visit: impl FnMut([&[u8]; 4]) -> Result<(), EngineError>,
+    ) -> Result<(), EngineError> {
+        self.runs.visit(self.names, &mut visit)
+    }
 }
 
 impl<'arena> FastqSequenceSorter<'arena> {
     /// Create a run sorter in caller-owned storage.
     pub fn new(options: FastqSequenceSortOptions, arena: &'arena mut SeqRecordArena) -> Self {
-        let names = options.codecs.names;
-        let dedup = options.dedup.map(AdjacentRecords::new);
-        let run = match options.codecs.sequence {
-            SequenceEncoding::Raw => with_quality(DryIceCodec::new(), options, arena),
-            SequenceEncoding::TwoBitExact => {
-                with_quality(DryIceCodec::new().two_bit_exact(), options, arena)
-            }
-            SequenceEncoding::TwoBitLossyN => {
-                with_quality(DryIceCodec::new().two_bit_lossy_n(), options, arena)
-            }
-        };
-        Self {
-            run,
-            header: Vec::new(),
-            names,
-            dedup,
-        }
+        let input = SortInput::new(SortFormat::Fastq, options.codecs.names);
+        let runs = options.build(arena);
+        Self { runs, input }
     }
 
     /// Validate the batch, then admit borrowed views.
@@ -143,154 +210,122 @@ impl<'arena> FastqSequenceSorter<'arena> {
     /// # Errors
     /// Invalid offsets, fields, or a spill failure.
     pub fn push_batch(&mut self, batch: &FastqBatch) -> Result<(), EngineError> {
-        visit_input(
-            batch,
-            SortFormat::Fastq,
-            self.names,
-            &mut self.header,
-            |row| (self.run)(Request::Push(row)),
-        )
+        self.input.push_batch(batch, |row| self.runs.push(row))
     }
 
-    /// Finish ingestion, then visit decoded borrowed fields in output order.
-    /// Check cancellation before processing each decoded row, including duplicates.
+    /// Finish ingestion and prepare the merge without retaining the arena loan.
     ///
     /// # Errors
-    /// Finalization, run decoding, or an error returned by a callback.
-    pub fn finish_input(
-        mut self,
-        mut ready: impl FnMut() -> Result<(), EngineError>,
-        check_open: impl Fn() -> Result<(), EngineError>,
-        mut visit: impl FnMut([&[u8]; 4]) -> Result<(), EngineError>,
-    ) -> Result<(), EngineError> {
-        (self.run)(Request::Finish(&mut ready, &mut |fields| {
-            check_open()?;
-            if self
-                .dedup
-                .as_mut()
-                .is_none_or(|filter| filter.accept(fields))
-            {
-                visit(fields)?;
+    /// The final spill or merge cannot be prepared.
+    pub fn begin_output(self) -> Result<ExternalSortOutput, EngineError> {
+        let names = self.input.into_name_mode();
+        Ok(ExternalSortOutput {
+            runs: self.runs.finish()?,
+            names,
+        })
+    }
+}
+
+impl FastqSequenceSortOptions {
+    fn build(self, arena: &mut SeqRecordArena) -> Box<dyn RunInput + '_> {
+        match self.codecs.sequence {
+            SequenceEncoding::Raw => self.select_quality(DryIceCodec::new(), arena),
+            SequenceEncoding::TwoBitExact => {
+                self.select_quality(DryIceCodec::new().two_bit_exact(), arena)
             }
-            Ok(())
-        }))
+            SequenceEncoding::TwoBitLossyN => {
+                self.select_quality(DryIceCodec::new().two_bit_lossy_n(), arena)
+            }
+        }
     }
-}
 
-fn with_quality<S>(
-    codec: DryIceCodec<S>,
-    options: FastqSequenceSortOptions,
-    arena: &mut SeqRecordArena,
-) -> SortRun<'_>
-where
-    S: SequenceCodec + Copy + 'static,
-    S: RunCompatibleWith<dryice::RawQualityCodec, dryice::RawNameCodec>
-        + RunCompatibleWith<dryice::RawQualityCodec, dryice::SplitNameCodec>
-        + RunCompatibleWith<dryice::RawQualityCodec, dryice::OmittedNameCodec>
-        + RunCompatibleWith<dryice::BinnedQualityCodec, dryice::RawNameCodec>
-        + RunCompatibleWith<dryice::BinnedQualityCodec, dryice::SplitNameCodec>
-        + RunCompatibleWith<dryice::BinnedQualityCodec, dryice::OmittedNameCodec>,
-{
-    if options.codecs.binned_quality {
-        with_names(codec.binned_quality(), options, arena)
-    } else {
-        with_names(codec, options, arena)
+    fn select_quality<S>(
+        self,
+        codec: DryIceCodec<S>,
+        arena: &mut SeqRecordArena,
+    ) -> Box<dyn RunInput + '_>
+    where
+        S: SequenceCodec + Copy + 'static,
+        S: RunCompatibleWith<dryice::RawQualityCodec, dryice::RawNameCodec>
+            + RunCompatibleWith<dryice::RawQualityCodec, dryice::SplitNameCodec>
+            + RunCompatibleWith<dryice::RawQualityCodec, dryice::OmittedNameCodec>
+            + RunCompatibleWith<dryice::BinnedQualityCodec, dryice::RawNameCodec>
+            + RunCompatibleWith<dryice::BinnedQualityCodec, dryice::SplitNameCodec>
+            + RunCompatibleWith<dryice::BinnedQualityCodec, dryice::OmittedNameCodec>,
+    {
+        if self.codecs.binned_quality {
+            self.select_names(codec.binned_quality(), arena)
+        } else {
+            self.select_names(codec, arena)
+        }
     }
-}
 
-fn with_names<S, Q>(
-    codec: DryIceCodec<S, Q>,
-    options: FastqSequenceSortOptions,
-    arena: &mut SeqRecordArena,
-) -> SortRun<'_>
-where
-    Q: QualityCodec + Copy + 'static,
-    S: SequenceCodec
-        + Copy
-        + 'static
-        + RunCompatibleWith<Q, dryice::RawNameCodec>
-        + RunCompatibleWith<Q, dryice::SplitNameCodec>
-        + RunCompatibleWith<Q, dryice::OmittedNameCodec>,
-{
-    match options.codecs.names {
-        NameMode::Raw => build(codec, options, arena),
-        NameMode::Split => build(codec.split_names(), options, arena),
-        NameMode::Omitted => build(codec.omit_names(), options, arena),
+    fn select_names<S, Q>(
+        self,
+        codec: DryIceCodec<S, Q>,
+        arena: &mut SeqRecordArena,
+    ) -> Box<dyn RunInput + '_>
+    where
+        Q: QualityCodec + Copy + 'static,
+        S: SequenceCodec
+            + Copy
+            + 'static
+            + RunCompatibleWith<Q, dryice::RawNameCodec>
+            + RunCompatibleWith<Q, dryice::SplitNameCodec>
+            + RunCompatibleWith<Q, dryice::OmittedNameCodec>,
+    {
+        match self.codecs.names {
+            NameMode::Raw => self.build_run(codec, arena),
+            NameMode::Split => self.build_run(codec.split_names(), arena),
+            NameMode::Omitted => self.build_run(codec.omit_names(), arena),
+        }
     }
-}
 
-fn build<S, Q, N>(
-    codec: DryIceCodec<S, Q, N>,
-    options: FastqSequenceSortOptions,
-    arena: &mut SeqRecordArena,
-) -> SortRun<'_>
-where
-    S: RunCompatibleWith<Q, N> + Copy + 'static,
-    Q: QualityCodec + Copy + 'static,
-    N: NameCodec + Copy + 'static,
-{
-    let mut merge = MergeConfig::default();
-    merge.temp_dir = options.temp_dir;
-    let names = options.codecs.names;
-    let descending = options.descending;
-    let builder = Builder::new()
-        .measured_budget(options.memory_budget)
-        .merge_config(merge)
-        .arena(arena);
+    fn build_run<S, Q, N>(
+        self,
+        codec: DryIceCodec<S, Q, N>,
+        arena: &mut SeqRecordArena,
+    ) -> Box<dyn RunInput + '_>
+    where
+        S: RunCompatibleWith<Q, N> + Copy + 'static,
+        Q: QualityCodec + Copy + 'static,
+        N: NameCodec + Copy + 'static,
+    {
+        let mut merge = MergeConfig::default();
+        merge.temp_dir = self.temp_dir;
+        let names = self.codecs.names;
+        let descending = self.descending;
+        let builder = Builder::new()
+            .measured_budget(self.memory_budget)
+            .merge_config(merge)
+            .arena(arena);
 
-    // Each branch is a concrete upstream sorter. Only the chosen operation is allocated.
-    macro_rules! run {
-        ($sorter:expr) => {{
-            let mut sorter = Some($sorter);
-            Box::new(move |request: Request<'_>| match request {
-                Request::Push(row) => sorter
-                    .as_mut()
-                    .ok_or_else(finished)?
-                    .push(&row)
-                    .map_err(sort_error),
-                Request::Finish(ready, visit) => {
-                    let output = sorter
-                        .take()
-                        .ok_or_else(finished)?
-                        .finish()
-                        .map_err(sort_error)?;
-                    ready()?;
-                    output
-                        .items()
-                        .try_for_each(|row| visit(output_fields(row, names)?))
-                        .map_err(|error| match error {
-                            SortedItemsError::Source(error) => sort_error(error),
-                            SortedItemsError::Sink(error) => error,
-                        })
-                }
-            })
-        }};
-    }
-    match options.by {
-        SortBy::Raw(by) => run!(builder
-            .sort_by_unkeyed(RawOrder {
-                by,
-                descending,
-                names
-            })
-            .codec(codec)
-            .build()),
-        SortBy::Scored(by) => run!(builder
-            .sort_by(StoredScoreOrder(ScoreOrder { descending, by }))
-            .codec(codec)
-            .build()),
-        SortBy::Illumina => run!(builder
-            .sort_by(PackedOrder::<38> { descending })
-            .codec(codec)
-            .build()),
-        SortBy::PairedEnd => run!(builder
-            .sort_by(PackedOrder::<64> { descending })
-            .codec(codec)
-            .build()),
-        SortBy::LongRead => run!(builder
-            .sort_by(PackedOrder::<128> { descending })
-            .codec(codec)
-            .build()),
+        match self.by {
+            SortBy::Raw(by) => erase_run!(builder
+                .sort_by_unkeyed(RawOrder {
+                    by,
+                    descending,
+                    names
+                })
+                .codec(codec)
+                .build()),
+            SortBy::Scored(by) => erase_run!(builder
+                .sort_by(StoredScoreOrder(ScoreOrder { descending, by }))
+                .codec(codec)
+                .build()),
+            SortBy::Illumina => erase_run!(builder
+                .sort_by(PackedOrder::<38> { descending })
+                .codec(codec)
+                .build()),
+            SortBy::PairedEnd => erase_run!(builder
+                .sort_by(PackedOrder::<64> { descending })
+                .codec(codec)
+                .build()),
+            SortBy::LongRead => erase_run!(builder
+                .sort_by(PackedOrder::<128> { descending })
+                .codec(codec)
+                .build()),
+        }
     }
 }
 
@@ -305,8 +340,4 @@ impl<
 
 fn invalid(message: impl Into<String>) -> EngineError {
     EngineError::InvalidArgument(message.into())
-}
-
-fn finished() -> EngineError {
-    invalid("sequence sorter has already finished")
 }

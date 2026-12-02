@@ -34,4 +34,4 @@ test-file = "pnpm -C packages/core exec vitest run --config ../../vitest.config.
 test-watch = "pnpm run test:watch"
 test-coverage = "pnpm run test:coverage"
 test-rust = "pnpm run test:rust"
-type-coverage = "pnpm exec type-coverage --at-least 99"
+type-coverage = "pnpm -C tools/typescript-legacy exec type-coverage --project ../../packages/core/tsconfig.json --not-only-in-cwd --at-least 99"

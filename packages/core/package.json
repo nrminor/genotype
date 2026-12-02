@@ -211,13 +211,12 @@
     "build:wasm": "node scripts/build.mjs --wasm",
     "build:wasm:dev": "node scripts/build.mjs --wasm --dev",
     "clean": "rm -rf dist",
-    "docs": "typedoc",
     "lint": "oxlint",
     "lint:fix": "oxlint --fix",
     "lint:types": "oxlint --type-aware",
     "prepublishOnly": "pnpm run clean && pnpm run build",
     "test": "vitest run --config ../../vitest.config.ts test/",
-    "typecheck": "tsgo --noEmit -p tsconfig.test.json"
+    "typecheck": "tsc --noEmit -p tsconfig.test.json"
   },
   "dependencies": {
     "@effect/platform-bun": "4.1.7",

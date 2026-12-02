@@ -1,5 +1,6 @@
 packages:
   - packages/*
+  - tools/typescript-legacy
 
 allowBuilds:
   core-js: false

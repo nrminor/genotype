@@ -51,7 +51,7 @@
     "build": "node scripts/build.mjs",
     "lint": "oxlint",
     "test": "vitest run --config ../../vitest.config.ts test/",
-    "typecheck": "tsgo --noEmit -p tsconfig.test.json"
+    "typecheck": "tsc --noEmit -p tsconfig.test.json"
   },
   "dependencies": {
     "@genotype/core": "workspace:*",

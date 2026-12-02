@@ -12,6 +12,9 @@
 !/.mise/
 !/.mise/tasks/
 !/.mise/tasks/*
+!/tools/
+!/tools/typescript-legacy/
+!/tools/typescript-legacy/package.json
 !/tsconfig.json
 !/vitest.config.ts
 !/.oxlintrc.json

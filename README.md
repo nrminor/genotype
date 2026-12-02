@@ -103,6 +103,11 @@ Run `mise tasks` to list the shared local and CI commands. After building,
 `mise run docs` generates TypeDoc and `mise run build-publish-artifacts`
 stages npm artifacts without publishing them.
 
+Builds and typechecks use TypeScript 7. TypeDoc and type-coverage still use the TypeScript 6
+compiler API, so their copy is scoped to `tools/typescript-legacy`. For Effect diagnostics
+without patching the installed compiler, run
+`mise exec -- pnpm -C packages/core exec effect-tsgo tsc --noEmit -p tsconfig.test.json`.
+
 ## Real-World Examples
 
 For runnable scripts, see [`examples/`](examples/). Those examples are kept as

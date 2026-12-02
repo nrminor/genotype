@@ -45,8 +45,8 @@ expect.extend({
 });
 
 declare module "vitest" {
-  // eslint-disable-next-line no-unused-vars -- T must match Vitest's Matchers<T> declaration
-  interface Matchers<T> {
-    toEqualSequence(expected: GenotypeString | string): void;
+  // eslint-disable-next-line no-unused-vars -- Parameters must match Vitest's Matchers declaration
+  interface Matchers<R extends void | Promise<void> = void | Promise<void>, T = unknown> {
+    toEqualSequence(expected: GenotypeString | string): R;
   }
 }

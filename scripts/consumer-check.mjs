@@ -58,7 +58,6 @@ const currentNativePackageName = () => {
 
 const writeConsumerPackageJson = (consumerDir, extraDependencies = {}) => {
   const packageJson = JSON.parse(readFileSync(join(consumerDir, "package.json"), "utf8"));
-  packageJson.devDependencies.typescript = "^6.0.3";
   packageJson.dependencies = {
     ...packageJson.dependencies,
     "@genotype/core": `file:${requireTarball("@genotype/core")}`,

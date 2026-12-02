@@ -30,11 +30,14 @@
   "sideEffects": false,
   "main": "dist/index.js",
   "module": "dist/index.js",
-  "browser": {
-    "./src/backend/node-native.ts": false,
-    "./dist/backend/node-native.js": false
-  },
   "types": "dist/index.d.ts",
+  "imports": {
+    "#host": {
+      "types": "./src/backend/host-node.ts",
+      "browser": "./dist/backend/host-browser.js",
+      "node": "./dist/backend/host-node.js"
+    }
+  },
   "exports": {
     ".": {
       "types": "./dist/index.d.ts",

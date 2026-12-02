@@ -221,6 +221,7 @@ function checkMemoryUsage(bufferSize: number, totalProcessed: number): void {
     node: 1_073_741_824, // 1GB for Node.js - conservative due to V8 limits
     bun: 8_589_934_592, // 8GB for Bun - higher limit due to superior memory management and performance
     deno: 1_073_741_824, // 1GB for Deno - conservative like Node.js (V8-based)
+    browser: 1_073_741_824,
   };
 
   const limit = memoryLimits[runtime];

@@ -205,6 +205,7 @@ if (buildLib) {
         repository: packageJson.repository,
         bugs: packageJson.bugs,
         exports: packageExports(packageJson.exports),
+        imports: packageExports(packageJson.imports),
         sideEffects: packageJson.sideEffects,
         dependencies: packageJson.dependencies,
       },

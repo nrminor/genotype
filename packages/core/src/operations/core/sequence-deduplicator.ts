@@ -56,7 +56,7 @@
 
 import type { AbstractSequence } from "@genotype/core/types";
 import { hashBatch } from "@genotype/core/backend/service";
-import { getNodeNativeKernelSync } from "@genotype/core/backend/node-native";
+import { getNodeNativeKernelSync } from "#host";
 import { extractHashKey, packSequences } from "@genotype/core/backend/batch";
 import { BloomFilter, ScalableBloomFilter } from "./bloom-filter";
 

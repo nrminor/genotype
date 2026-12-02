@@ -39,6 +39,11 @@ export class BackendUnavailableError extends Schema.TaggedError<BackendUnavailab
   }
 ) {}
 
+export class NativeAddonNotFoundError extends Schema.TaggedError<NativeAddonNotFoundError>()(
+  "NativeAddonNotFoundError",
+  { message: Schema.String }
+) {}
+
 /** Backend operation was attempted but failed due to I/O (file not found, permission denied, etc). */
 export class BackendIOError extends Schema.TaggedError<BackendIOError>()("BackendIOError", {
   method: Schema.String,

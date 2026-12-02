@@ -1,8 +1,7 @@
 /**
  * Backend service wiring and runtime.
  *
- * Composes the native and wasm backend layers into BackendService.layer
- * via Layer.catchTag fallback, and provides the ManagedRuntime that
+ * Composes the selected host backend with the runtime environment and
  * bridges Effect-managed services into Promise-based operation code.
  *
  * The BackendService interface and error types are defined in common.ts
@@ -11,6 +10,7 @@
  */
 
 import { Layer, ManagedRuntime } from "effect";
+import { backendLayer as hostBackendLayer } from "#host";
 import type {
   PairedReadMergeOptions,
   TransformOp,
@@ -19,8 +19,7 @@ import type {
 } from "./kernel-types";
 import type { FastqSequenceSortOptions, FindPatternBatchOptions, GrepBatchOptions } from "./types";
 import { BackendService } from "./common";
-import { nativeLayer } from "./node-native";
-import { wasmLayer } from "./wasm";
+import type { WasmInitializationError } from "./wasm";
 import { RuntimeEnvLayer } from "@genotype/core/io/layers";
 
 export {
@@ -31,11 +30,7 @@ export {
   type BackendError,
 } from "./common";
 
-export const backendLayer: Layer.Layer<BackendService> = nativeLayer.pipe(
-  Layer.catchTag("NativeAddonNotFoundError", () =>
-    wasmLayer.pipe(Layer.catchTag("WasmInitializationError", () => BackendService.NullLayer))
-  )
-);
+export const backendLayer: Layer.Layer<BackendService, WasmInitializationError> = hostBackendLayer;
 
 /**
  * ManagedRuntime for running backend operations from non-Effect code.

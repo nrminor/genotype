@@ -13,12 +13,13 @@
  * function handles the type conversions at the boundary.
  */
 
-import { Effect, Layer, Schema } from "effect";
+import { Effect, Layer } from "effect";
 import {
   BackendService,
   BackendIOError,
   BackendUnavailableError,
   BackendValidationError,
+  NativeAddonNotFoundError,
   type BackendError,
 } from "./common";
 import type {
@@ -48,10 +49,7 @@ import type {
 
 // ---------------------------------------------------------------------------
 
-export class NativeAddonNotFoundError extends Schema.TaggedError<NativeAddonNotFoundError>()(
-  "NativeAddonNotFoundError",
-  { message: Schema.String }
-) {}
+export { NativeAddonNotFoundError } from "./common";
 
 function classifyEngineError(method: string, e: unknown): BackendError {
   const msg = e instanceof Error ? e.message : String(e);

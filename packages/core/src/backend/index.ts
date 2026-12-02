@@ -15,7 +15,7 @@ export type {
   ReferenceSequenceInfo,
 } from "./types";
 
-export { NativeAddonNotFoundError } from "./node-native";
+export { NativeAddonNotFoundError } from "./common";
 export { WasmInitializationError } from "./wasm";
 
 export {

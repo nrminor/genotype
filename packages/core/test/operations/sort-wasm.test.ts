@@ -1,21 +1,14 @@
 import { readFile } from "node:fs/promises";
-import { Effect, Layer } from "effect";
 import { expect, test, vi } from "vitest";
-import { BackendService } from "@genotype/core/backend/common";
+import { wasmLayer } from "@genotype/core/backend/wasm";
 import { createFastaRecord, createFastqRecord } from "@genotype/core/constructors";
 import { seqops } from "@genotype/core/operations";
 
 const wasmMemory = vi.hoisted(() => ({ current: undefined as WebAssembly.Memory | undefined }));
 
-vi.mock("@genotype/core/backend/node-native", async (importOriginal) => {
-  const native = await importOriginal<typeof import("@genotype/core/backend/node-native")>();
-  return {
-    ...native,
-    nativeLayer: Layer.effect(
-      BackendService,
-      Effect.fail(new native.NativeAddonNotFoundError({ message: "force WASM fallback" }))
-    ),
-  };
+vi.mock("#host", async (importOriginal) => {
+  const host = await importOriginal<typeof import("#host")>();
+  return { ...host, backendLayer: wasmLayer };
 });
 
 vi.mock("@genotype/engine-wasm", async (importOriginal) => {

@@ -18,7 +18,7 @@ import type {
   ValidationMode,
 } from "./kernel-types";
 import type { FastqSequenceSortOptions, FindPatternBatchOptions, GrepBatchOptions } from "./types";
-import { BackendService } from "./common";
+import { BackendService, type NativeAddonLoadError, type NativeAddonNotFoundError } from "./common";
 import type { WasmInitializationError } from "./wasm";
 import { RuntimeEnvLayer } from "@genotype/core/io/layers";
 
@@ -30,7 +30,10 @@ export {
   type BackendError,
 } from "./common";
 
-export const backendLayer: Layer.Layer<BackendService, WasmInitializationError> = hostBackendLayer;
+export const backendLayer: Layer.Layer<
+  BackendService,
+  NativeAddonNotFoundError | NativeAddonLoadError | WasmInitializationError
+> = hostBackendLayer;
 
 /**
  * ManagedRuntime for running backend operations from non-Effect code.

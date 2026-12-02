@@ -38,7 +38,7 @@ export class WasmInitializationError extends Schema.TaggedError<WasmInitializati
 ) {}
 
 type WasmModule = {
-  default: () => Promise<unknown> | unknown;
+  default: (options?: { module_or_path: Uint8Array }) => Promise<unknown> | unknown;
   [key: string]: any;
 };
 
@@ -606,21 +606,27 @@ function buildFromModule(wasm: WasmModule) {
   });
 }
 
-export const wasmLayer: Layer.Layer<BackendService, WasmInitializationError> = Layer.effect(
-  BackendService,
-  Effect.gen(function* () {
-    const mod = yield* Effect.tryPromise({
-      try: async () => {
-        const m = (await import("@genotype/engine-wasm")) as WasmModule;
-        await m.default();
-        return m;
-      },
-      catch: (cause) =>
-        new WasmInitializationError({
-          message: cause instanceof Error ? cause.message : String(cause),
-          cause,
-        }),
-    });
-    return buildFromModule(mod);
-  })
-);
+export const makeWasmLayer = (
+  readBytes?: () => Promise<Uint8Array>
+): Layer.Layer<BackendService, WasmInitializationError> =>
+  Layer.effect(
+    BackendService,
+    Effect.gen(function* () {
+      const mod = yield* Effect.tryPromise({
+        try: async () => {
+          const m = (await import("@genotype/engine-wasm")) as WasmModule;
+          if (readBytes) await m.default({ module_or_path: await readBytes() });
+          else await m.default();
+          return m;
+        },
+        catch: (cause) =>
+          new WasmInitializationError({
+            message: cause instanceof Error ? cause.message : String(cause),
+            cause,
+          }),
+      });
+      return buildFromModule(mod);
+    })
+  );
+
+export const wasmLayer = makeWasmLayer();

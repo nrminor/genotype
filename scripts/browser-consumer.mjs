@@ -32,6 +32,11 @@ try {
       ),
       "Sorting must load the emitted WASM asset"
     );
+
+    await page.route("**/*.wasm", (route) => route.fulfill({ status: 404 }));
+    await page.reload();
+    await page.waitForFunction(() => window.smoke !== undefined);
+    assert.equal(await page.evaluate(() => window.smoke.errorTag), "WasmInitializationError");
     console.log("Installed browser consumer passed WASM sort and dedup");
   } finally {
     await browser.close();

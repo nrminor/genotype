@@ -190,14 +190,15 @@ mkdirSync(publishRoot, { recursive: true });
 const wasmEngine = stageWasmEngine();
 const nativeEngines = stageNativeEngines();
 const optionalDependencies = Object.fromEntries(
-  [wasmEngine, ...nativeEngines].map((pkg) => [
-    pkg.name,
-    readJson(join(pkg.dir, "package.json")).version,
-  ])
+  nativeEngines.map((pkg) => [pkg.name, readJson(join(pkg.dir, "package.json")).version])
 );
 
 const coreDir = copyPackageDist("core", (pkg) => ({
   ...pkg,
+  dependencies: {
+    ...pkg.dependencies,
+    [wasmEngine.name]: readJson(join(wasmEngine.dir, "package.json")).version,
+  },
   optionalDependencies,
 }));
 const nativeLoader = join(packageRoots.core, "src", "native", "index.cjs");

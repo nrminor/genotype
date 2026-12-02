@@ -1,8 +1,7 @@
 /**
  * Node/Bun native backend for genotype compute engine.
  *
- * Loads the napi-rs addon via require() and provides a
- * Layer<BackendService, NativeAddonNotFoundError>. The layer
+ * Loads the platform's napi-rs addon and provides a backend layer. The layer
  * construction is synchronous (require is sync) and uses Effect.try
  * for typed initialization errors. Layer memoization in the
  * ManagedRuntime handles caching — no mutable module-level state.
@@ -13,6 +12,8 @@
  * function handles the type conversions at the boundary.
  */
 
+import { createRequire } from "node:module";
+import { arch, platform, report } from "node:process";
 import { Effect, Layer } from "effect";
 import {
   BackendService,
@@ -20,6 +21,7 @@ import {
   BackendUnavailableError,
   BackendValidationError,
   NativeAddonNotFoundError,
+  NativeAddonLoadError,
   type BackendError,
 } from "./common";
 import type {
@@ -50,6 +52,18 @@ import type {
 // ---------------------------------------------------------------------------
 
 export { NativeAddonNotFoundError } from "./common";
+
+const require = createRequire(import.meta.url);
+
+export const nativeTarget =
+  platform === "darwin" && arch === "arm64"
+    ? "darwin-arm64"
+    : platform === "linux" &&
+        arch === "x64" &&
+        (report?.getReport() as { header?: { glibcVersionRuntime?: string } } | undefined)?.header
+          ?.glibcVersionRuntime
+      ? "linux-x64-gnu"
+      : undefined;
 
 function classifyEngineError(method: string, e: unknown): BackendError {
   const msg = e instanceof Error ? e.message : String(e);
@@ -815,17 +829,50 @@ function buildFromKernel(
 
 // ---------------------------------------------------------------------------
 
-export const nativeLayer: Layer.Layer<BackendService, NativeAddonNotFoundError> = Layer.effect(
+type NativeBinding = NativeKernel &
+  NativeAlignmentModule &
+  NativeFastqModule &
+  NativeFastaModule &
+  NativeFastqWriterModule &
+  NativeFastaWriterModule &
+  NativeFastqSequenceSorterModule;
+
+let binding: NativeBinding | undefined;
+
+function loadNativeBinding(): NativeBinding {
+  if (binding !== undefined) return binding;
+  const packageName = `@genotype/engine-${nativeTarget}`;
+  let path: string;
+  try {
+    // Source checkouts build the addon alongside the generated declarations.
+    path = require.resolve(`../native/index.${nativeTarget}.node`);
+  } catch {
+    try {
+      path = require.resolve(packageName);
+    } catch (cause) {
+      throw new NativeAddonNotFoundError({ message: `Missing native addon ${packageName}`, cause });
+    }
+  }
+
+  try {
+    binding = require(path) as NativeBinding;
+    return binding;
+  } catch (cause) {
+    throw new NativeAddonLoadError({
+      message: `Failed to load native addon ${packageName}`,
+      cause,
+    });
+  }
+}
+
+export const nativeLayer: Layer.Layer<
+  BackendService,
+  NativeAddonNotFoundError | NativeAddonLoadError
+> = Layer.effect(
   BackendService,
   Effect.try({
     try: () => {
-      const mod = require("../native/index.cjs") as NativeKernel &
-        NativeAlignmentModule &
-        NativeFastqModule &
-        NativeFastaModule &
-        NativeFastqWriterModule &
-        NativeFastaWriterModule &
-        NativeFastqSequenceSorterModule;
+      const mod = loadNativeBinding();
       const kernel = mod as NativeKernel;
       const alignment = "AlignmentReader" in mod ? (mod as NativeAlignmentModule) : undefined;
       const fastqMod = "FastqReader" in mod ? (mod as NativeFastqModule) : undefined;
@@ -845,9 +892,9 @@ export const nativeLayer: Layer.Layer<BackendService, NativeAddonNotFoundError> 
       );
     },
     catch: (cause) =>
-      new NativeAddonNotFoundError({
-        message: cause instanceof Error ? cause.message : String(cause),
-      }),
+      cause instanceof NativeAddonNotFoundError || cause instanceof NativeAddonLoadError
+        ? cause
+        : new NativeAddonLoadError({ message: "Failed to initialize native backend", cause }),
   })
 );
 
@@ -861,8 +908,9 @@ export const nativeLayer: Layer.Layer<BackendService, NativeAddonNotFoundError> 
  * should use BackendService via the Effect runtime.
  */
 export function getNodeNativeKernelSync(): NativeKernel | undefined {
+  if (nativeTarget === undefined) return undefined;
   try {
-    return require("../native/index.cjs") as NativeKernel;
+    return loadNativeBinding();
   } catch {
     return undefined;
   }

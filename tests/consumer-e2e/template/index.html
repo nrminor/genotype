@@ -13,7 +13,7 @@
         const rows = await seqops(input).sort({ dedup: "sequence" }).collect();
         window.smoke = { rows: rows.map((row) => `${row.id}:${row.sequence.toString()}`) };
       } catch (error) {
-        window.smoke = { error: String(error) };
+        window.smoke = { error: String(error), errorTag: error?._tag };
       }
     </script>
   </body>

@@ -46,15 +46,11 @@ const requireTarball = (packageName) => {
   return tarball;
 };
 
-const currentNativePackageName = () => {
-  if (process.platform === "darwin") return `@genotype/engine-darwin-${process.arch}`;
-  if (process.platform === "win32") return `@genotype/engine-win32-${process.arch}-msvc`;
-  if (process.platform === "linux") {
-    const libc = process.report?.getReport?.().header?.glibcVersionRuntime ? "gnu" : "musl";
-    return `@genotype/engine-linux-${process.arch}-${libc}`;
-  }
-  return undefined;
-};
+const { nativeTarget } = await import("../packages/core/dist/backend/node-native.js");
+const nativePackageName = nativeTarget && `@genotype/engine-${nativeTarget}`;
+const nativeDependency = nativePackageName
+  ? { [nativePackageName]: `file:${requireTarball(nativePackageName)}` }
+  : {};
 
 const writeConsumerPackageJson = (consumerDir, extraDependencies = {}) => {
   const packageJson = JSON.parse(readFileSync(join(consumerDir, "package.json"), "utf8"));
@@ -79,38 +75,28 @@ const writeConsumerPackageJson = (consumerDir, extraDependencies = {}) => {
   writeFileSync(join(consumerDir, "package.json"), `${JSON.stringify(packageJson, null, 2)}\n`);
 };
 
-const runConsumer = (label, extraDependencies, scripts) => {
+const runConsumer = (label, extraDependencies, scripts, installFlags = []) => {
   const consumerDir = mkdtempSync(join(tmpdir(), `genotype-consumer-${label}-`));
   cpSync(templateDir, consumerDir, { recursive: true });
   writeConsumerPackageJson(consumerDir, extraDependencies);
   console.log(`Running ${label} consumer check in ${consumerDir}`);
-  run("pnpm", ["install", "--no-frozen-lockfile"], consumerDir);
+  run("pnpm", ["install", "--no-frozen-lockfile", ...installFlags], consumerDir);
   for (const script of scripts) {
     run("pnpm", ["run", script], consumerDir);
   }
   return consumerDir;
 };
 
-const nativePackageName = currentNativePackageName();
 if (process.argv.includes("--browser")) {
-  const nativeDependency =
-    nativePackageName && packageTarballs.has(nativePackageName)
-      ? { [nativePackageName]: `file:${requireTarball(nativePackageName)}` }
-      : {};
   const consumerDir = runConsumer("browser", nativeDependency, []);
   run(process.execPath, ["scripts/browser-consumer.mjs", consumerDir]);
 }
 
-runConsumer("wasm", {}, ["check", "runtime:engine-wasm"]);
-
-if (nativePackageName && packageTarballs.has(nativePackageName)) {
-  runConsumer("native", { [nativePackageName]: `file:${requireTarball(nativePackageName)}` }, [
-    "runtime:engine-native",
-  ]);
+if (nativePackageName) {
+  runConsumer("native", nativeDependency, ["check", "runtime:engine-native"]);
+  runConsumer("missing-native", {}, ["runtime:missing-native"], ["--no-optional"]);
 } else {
-  console.warn(
-    `Skipping native consumer check: no tarball for ${nativePackageName ?? process.platform}`
-  );
+  runConsumer("wasm", {}, ["check", "runtime:engine-wasm"]);
 }
 
 console.log("✅ External consumer checks passed");

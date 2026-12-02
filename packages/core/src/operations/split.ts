@@ -6,11 +6,12 @@
  *
  */
 
-import { mkdirSync } from "fs";
 import { type } from "arktype";
+import { Effect, FileSystem } from "effect";
 import { SplitError, ValidationError } from "@genotype/core/errors";
 import { FastaWriter, FastqWriter } from "@genotype/core/formats";
 import { appendString, openForWriting } from "@genotype/core/io/file-writer";
+import { PlatformLayer } from "@genotype/core/io/layers";
 import type { AbstractSequence, FastaSequence, FastqSequence } from "@genotype/core/types";
 import type { SplitOptions } from "./types";
 
@@ -131,7 +132,11 @@ export class SplitProcessor {
     }
 
     const outputDir = options.outputDir ?? "./split";
-    mkdirSync(outputDir, { recursive: true });
+    await Effect.runPromise(
+      Effect.flatMap(FileSystem.FileSystem, (fs) =>
+        fs.makeDirectory(outputDir, { recursive: true })
+      ).pipe(Effect.provide(PlatformLayer))
+    );
 
     switch (options.mode) {
       case "by-size":

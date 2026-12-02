@@ -25,7 +25,26 @@ try {
     await page.waitForFunction(() => window.smoke !== undefined);
     const result = await page.evaluate(() => window.smoke);
     assert.equal(result.error, undefined);
-    assert.deepEqual(result.rows, ["a:AA", "b:TT"]);
+    assert.equal(result.kind, "wasm");
+    for (const format of ["fasta", "fastq"]) {
+      const quality = format === "fastq";
+      const rows = result.rows[format];
+      assert.equal(rows.length, 2);
+      // Equal sequences can retain either input; its other fields must stay together.
+      assert.ok(
+        JSON.stringify(rows[0]) === JSON.stringify(["a", "desc a", "AA", quality ? "II" : null]) ||
+          JSON.stringify(rows[0]) === JSON.stringify(["dup", null, "AA", quality ? "##" : null])
+      );
+      assert.deepEqual(rows[1], ["b", "desc b", "TT", quality ? "!!" : null]);
+      assert.deepEqual(result.retained[format], {
+        rows: [
+          ["upper", "upper desc", "C", quality ? "!" : ""],
+          ["lower β", "description with spaces", "a", quality ? "I" : ""],
+        ],
+        end: null,
+      });
+      assert.deepEqual(result.cleanup[format], { closes: 1, closed: true, sequence: "AA" });
+    }
     assert.ok(
       wasmResponses.some(
         (response) => response.ok() && response.headers()["content-type"] === "application/wasm"
@@ -37,7 +56,7 @@ try {
     await page.reload();
     await page.waitForFunction(() => window.smoke !== undefined);
     assert.equal(await page.evaluate(() => window.smoke.errorTag), "WasmInitializationError");
-    console.log("Installed browser consumer passed WASM sort and dedup");
+    console.log("Installed browser consumer passed FASTA/FASTQ WASM sort, retention, and cleanup");
   } finally {
     await browser.close();
   }

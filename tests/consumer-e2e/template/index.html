@@ -6,12 +6,90 @@
   </head>
   <body>
     <script type="module">
-      import { FastaParser, seqops } from "@genotype/core";
+      import { BackendService, backendRuntime, FastaParser, FastqParser, seqops } from "@genotype/core";
+      import { createFastqSequenceSorter } from "@genotype/core/backend";
+
+      const encode = new TextEncoder();
+      const decode = new TextDecoder();
+      const batch = (name, description, sequence, quality) => {
+        const result = { count: 1 };
+        for (const [field, text] of Object.entries({ name, description, sequence, quality })) {
+          const bytes = encode.encode(text);
+          result[`${field}Data`] = bytes;
+          result[`${field}Offsets`] = new Uint32Array([0, bytes.length]);
+        }
+        return result;
+      };
+      const fields = (value) =>
+        ["name", "description", "sequence", "quality"].map((field) =>
+          decode.decode(value[`${field}Data`])
+        );
 
       try {
-        const input = new FastaParser().parseString(">b\nTT\n>a\nAA\n>dup\nAA\n");
-        const rows = await seqops(input).sort({ dedup: "sequence" }).collect();
-        window.smoke = { rows: rows.map((row) => `${row.id}:${row.sequence.toString()}`) };
+        const kind = (await backendRuntime.runPromise(BackendService)).kind;
+        const inputs = {
+          fasta: [new FastaParser(), ">b desc b\nTT\n>a desc a\nAA\n>dup\nAA\n"],
+          fastq: [new FastqParser(), "@b desc b\nTT\n+\n!!\n@a desc a\nAA\n+\nII\n@dup\nAA\n+\n##\n"],
+        };
+        const rows = {};
+        const retained = {};
+        const cleanup = {};
+        for (const [format, [parser, input]] of Object.entries(inputs)) {
+          const sorted = await seqops(parser.parseString(input)).sort({ dedup: "sequence" }).collect();
+          rows[format] = sorted.map((row) => [
+            row.id,
+            row.description ?? null,
+            row.sequence.toString(),
+            row.quality?.toString() ?? null,
+          ]);
+
+          const sorter = await createFastqSequenceSorter({ format, order: "asc" });
+          await sorter.pushBatch(batch("lower β", "description with spaces", "a", format === "fastq" ? "I" : ""));
+          await sorter.pushBatch(batch("upper", "upper desc", "C", format === "fastq" ? "!" : ""));
+          await sorter.finishInput();
+          const first = await sorter.readBatch(1);
+          const second = await sorter.readBatch(1);
+          const end = await sorter.readBatch(1);
+          await sorter.close();
+          retained[format] = { rows: [fields(first), fields(second)], end };
+        }
+
+        // Observe the real sorter's cleanup without replacing its implementation.
+        const runPromise = backendRuntime.runPromise;
+        let lastSorter;
+        let closeCount = 0;
+        backendRuntime.runPromise = async function (...args) {
+          const value = await runPromise.apply(this, args);
+          if (value && typeof value.pushBatch === "function" && typeof value.close === "function") {
+            lastSorter = value;
+            const close = value.close.bind(value);
+            value.close = async () => {
+              closeCount++;
+              await close();
+            };
+          }
+          return value;
+        };
+        try {
+          for (const [format, [parser, input]] of Object.entries(inputs)) {
+            const before = closeCount;
+            let first;
+            for await (const row of seqops(parser.parseString(input)).sort()) {
+              first = row;
+              break;
+            }
+            let closed = false;
+            try {
+              await lastSorter.readBatch(1);
+            } catch (error) {
+              closed = /closed/.test(String(error));
+            }
+            cleanup[format] = { closes: closeCount - before, closed, sequence: first.sequence.toString() };
+          }
+        } finally {
+          backendRuntime.runPromise = runPromise;
+        }
+        window.smoke = { kind, rows, retained, cleanup };
       } catch (error) {
         window.smoke = { error: String(error), errorTag: error?._tag };
       }

@@ -67,8 +67,12 @@ impl MemorySequenceSorter {
         let exchange = Rc::new(RefCell::new(Exchange::default()));
         let traversal = MemorySortTraversal {
             exchange: Rc::clone(&exchange),
+            format,
+            by,
+            descending,
+            dedup: dedup.map(AdjacentRecords::new),
         };
-        let traversal = Box::pin(traversal.run(format, by, descending, dedup));
+        let traversal = Box::pin(traversal.run());
         Ok(Self {
             traversal: Some(traversal),
             exchange,
@@ -155,6 +159,10 @@ impl MemorySequenceSorter {
 // Own the continuation side of the exchange. The handle polls it once per call.
 struct MemorySortTraversal {
     exchange: Rc<RefCell<Exchange>>,
+    format: SortFormat,
+    by: SortBy,
+    descending: bool,
+    dedup: Option<AdjacentRecords>,
 }
 
 impl MemorySortTraversal {
@@ -166,16 +174,10 @@ impl MemorySortTraversal {
         .await
     }
 
-    async fn run(
-        self,
-        format: SortFormat,
-        by: SortBy,
-        descending: bool,
-        dedup: Option<DedupBy>,
-    ) -> Result<Option<FastqBatch>, EngineError> {
+    async fn run(mut self) -> Result<Option<FastqBatch>, EngineError> {
         let mut arena = SeqRecordArena::new();
         {
-            let mut input = SortInput::new(format, NameMode::Raw);
+            let mut input = SortInput::new(self.format, NameMode::Raw);
             loop {
                 match self.receive().await {
                     Command::Push(batch) => {
@@ -191,7 +193,8 @@ impl MemorySortTraversal {
             }
         }
         let records = (&mut arena).items();
-        match by {
+        let descending = self.descending;
+        match self.by {
             SortBy::Raw(by) => {
                 let output = InMemoryBuilder::new()
                     .sort_by(RawOrder {
@@ -202,7 +205,7 @@ impl MemorySortTraversal {
                     .build_from(records)
                     .finish()
                     .map(infallible);
-                self.drain(output, dedup).await
+                self.drain(output).await
             }
             SortBy::Scored(by) => {
                 let order = ScoreOrder { descending, by };
@@ -215,29 +218,18 @@ impl MemorySortTraversal {
                     .build_from(scored)
                     .finish()
                     .map(|row| infallible(row).1);
-                self.drain(output, dedup).await
+                self.drain(output).await
             }
-            SortBy::Illumina => {
-                self.drain(packed::sort::<38>(records, descending), dedup)
-                    .await
-            }
-            SortBy::PairedEnd => {
-                self.drain(packed::sort::<64>(records, descending), dedup)
-                    .await
-            }
-            SortBy::LongRead => {
-                self.drain(packed::sort::<128>(records, descending), dedup)
-                    .await
-            }
+            SortBy::Illumina => self.drain(packed::sort::<38>(records, descending)).await,
+            SortBy::PairedEnd => self.drain(packed::sort::<64>(records, descending)).await,
+            SortBy::LongRead => self.drain(packed::sort::<128>(records, descending)).await,
         }
     }
 
     async fn drain<'a>(
-        &self,
+        &mut self,
         records: impl Iterator<Item = SeqRecordView<'a>>,
-        dedup: Option<DedupBy>,
     ) -> Result<Option<FastqBatch>, EngineError> {
-        let mut dedup = dedup.map(AdjacentRecords::new);
         let mut records = records.peekable();
 
         loop {
@@ -251,7 +243,10 @@ impl MemorySortTraversal {
                 if batch.needs_rollover(row_bytes) {
                     break;
                 }
-                let accepted = dedup.as_mut().is_none_or(|filter| filter.accept(fields));
+                let accepted = self
+                    .dedup
+                    .as_mut()
+                    .is_none_or(|filter| filter.accept(fields));
                 if accepted {
                     batch.push(fields, row_bytes)?;
                 }

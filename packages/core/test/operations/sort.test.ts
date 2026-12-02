@@ -61,6 +61,27 @@ describe("SortProcessor", () => {
   });
 
   describe("native exact FASTQ sorting", () => {
+    test.each(["memory", "external"] as const)(
+      "enforces input and output phases without poisoning the sorter (%s)",
+      async (mode) => {
+        const sorter = await backend.createFastqSequenceSorter({ order: "asc", mode });
+        const batch = packFastqBatch([createFastq("read", "A", "I")]);
+        try {
+          await expect(sorter.readBatch(1)).rejects.toThrow(/lifecycle/);
+          await sorter.pushBatch(batch);
+          await sorter.finishInput();
+
+          await expect(sorter.pushBatch(batch)).rejects.toThrow(/lifecycle/);
+          await expect(sorter.finishInput()).rejects.toThrow(/lifecycle/);
+          expect((await sorter.readBatch(1))?.count).toBe(1);
+          expect(await sorter.readBatch(1)).toBeNull();
+          expect(await sorter.readBatch(1)).toBeNull();
+        } finally {
+          await sorter.close();
+        }
+      }
+    );
+
     test.each([
       { by: "gc", order: "asc", groups: [0, 3, 2, 1] },
       { by: "gc", order: "desc", groups: [1, 2, 3, 0] },

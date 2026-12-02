@@ -39,20 +39,52 @@ thread_local! {
     static WORKERS: RefCell<HashMap<usize, EnvironmentWorkers>> = RefCell::default();
 }
 
-enum Command {
+enum InputCommand {
     Push(EngineBatch),
     Finish,
-    Read(u32),
+}
+
+enum Mailbox {
+    Input(Option<InputCommand>),
+    Output(Option<u32>),
+}
+
+impl Default for Mailbox {
+    fn default() -> Self {
+        Self::Input(None)
+    }
+}
+
+impl Mailbox {
+    fn take_input(&mut self) -> Result<Option<InputCommand>, EngineError> {
+        match self {
+            Self::Input(pending) => Ok(pending.take()),
+            Self::Output(_) => Err(invalid_transition()),
+        }
+    }
+
+    fn take_read(&mut self) -> Result<Option<u32>, EngineError> {
+        match self {
+            Self::Output(pending) => Ok(pending.take()),
+            Self::Input(_) => Err(invalid_transition()),
+        }
+    }
+
+    fn clear(&mut self) {
+        match self {
+            Self::Input(pending) => *pending = None,
+            Self::Output(pending) => *pending = None,
+        }
+    }
 }
 
 #[derive(Default)]
 struct State {
-    command: Option<Command>,
+    mailbox: Mailbox,
     // Kept in the slot until the command settles, even after the worker takes it.
     reply: Option<Reply>,
     close_replies: Vec<Reply>,
     input_storage: Option<EngineBatch>,
-    ready: bool,
     // Resources are gone at release; environment cleanup also waits for NAPI replies.
     released: bool,
     stopped: bool,
@@ -92,11 +124,14 @@ impl SortWorker {
         self.changed.notify_all();
     }
 
-    fn receive(&self) -> Result<Command, EngineError> {
+    fn receive<T>(
+        &self,
+        take: impl Fn(&mut Mailbox) -> Result<Option<T>, EngineError>,
+    ) -> Result<T, EngineError> {
         let mut state = self.lock();
         loop {
             self.check_open()?;
-            if let Some(command) = state.command.take() {
+            if let Some(command) = take(&mut state.mailbox)? {
                 return Ok(command);
             }
             state = self.wait(state);
@@ -126,7 +161,7 @@ impl SortWorker {
                 state.failure = Some(Arc::clone(error));
             }
         }
-        state.command = None;
+        state.mailbox.clear();
         state.input_storage = None;
         let reply = state.reply.take();
         state.released = true;
@@ -203,6 +238,23 @@ enum SortPlan {
         options: FastqSequenceSortOptions,
         dedup: Option<DedupBy>,
     },
+}
+
+impl SortPlan {
+    fn run(self, worker: &SortWorker) -> Result<Option<EngineBatch>, EngineError> {
+        match self {
+            Self::Memory {
+                format,
+                by,
+                descending,
+                dedup,
+            } => {
+                let mut sorter = MemorySequenceSorter::new(format, by, descending, dedup)?;
+                worker.run_memory(&mut sorter)
+            }
+            Self::External { options, dedup } => worker.run_external(options, dedup),
+        }
+    }
 }
 
 impl FastqSequenceSorterConfig {
@@ -315,11 +367,8 @@ impl FastqSequenceSorter {
         quality_offsets: &[u32],
         count: u32,
     ) -> napi::Result<Object<'env>> {
-        self.submit(env, false, |state| {
-            let mut batch = state
-                .input_storage
-                .take()
-                .unwrap_or_else(EngineBatch::empty);
+        self.submit_input(env, |storage| {
+            let mut batch = storage.take().unwrap_or_else(EngineBatch::empty);
             batch.count = count;
             for (dest, source) in [
                 (&mut batch.name_data, name_data),
@@ -339,13 +388,13 @@ impl FastqSequenceSorter {
                 dest.clear();
                 dest.extend_from_slice(source);
             }
-            Command::Push(batch)
+            InputCommand::Push(batch)
         })
     }
 
     #[napi(ts_return_type = "Promise<void>")]
     pub fn finish_input<'env>(&self, env: &'env Env) -> napi::Result<Object<'env>> {
-        self.submit(env, false, |_| Command::Finish)
+        self.submit_input(env, |_| InputCommand::Finish)
     }
 
     #[napi(ts_return_type = "Promise<FastqBatch | null>")]
@@ -355,9 +404,22 @@ impl FastqSequenceSorter {
                 "sequence sort: read limit must be positive",
             ));
         }
-        self.submit(env, true, |_| {
-            Command::Read(max_records.min(OUTPUT_RECORDS))
-        })
+        let mut state = self.lock_for_submission()?;
+        let released = state.released;
+        let Mailbox::Output(pending) = &mut state.mailbox else {
+            return Err(engine_error_to_napi(&invalid_transition()));
+        };
+
+        let (reply, promise) = env.create_deferred::<Response, Resolver>()?;
+        if released {
+            drop(state);
+            resolve_read(reply, None);
+        } else {
+            *pending = Some(max_records.min(OUTPUT_RECORDS));
+            state.reply = Some(reply);
+            self.worker.changed.notify_one();
+        }
+        Ok(promise)
     }
 
     #[napi(ts_return_type = "Promise<void>")]
@@ -383,13 +445,8 @@ impl Drop for FastqSequenceSorter {
 }
 
 impl FastqSequenceSorter {
-    fn submit<'env>(
-        &self,
-        env: &'env Env,
-        reading: bool,
-        command: impl FnOnce(&mut State) -> Command,
-    ) -> napi::Result<Object<'env>> {
-        let mut state = self.worker.lock();
+    fn lock_for_submission(&self) -> napi::Result<MutexGuard<'_, State>> {
+        let state = self.worker.lock();
         self.worker
             .check_open()
             .map_err(|error| engine_error_to_napi(&error))?;
@@ -401,18 +458,29 @@ impl FastqSequenceSorter {
                 "sequence sort operation already in flight",
             ));
         }
-        if reading != state.ready {
+        Ok(state)
+    }
+
+    fn submit_input<'env>(
+        &self,
+        env: &'env Env,
+        command: impl FnOnce(&mut Option<EngineBatch>) -> InputCommand,
+    ) -> napi::Result<Object<'env>> {
+        let mut state = self.lock_for_submission()?;
+        let State {
+            mailbox,
+            input_storage,
+            reply: pending_reply,
+            ..
+        } = &mut *state;
+        let Mailbox::Input(pending) = mailbox else {
             return Err(engine_error_to_napi(&invalid_transition()));
-        }
+        };
+
         let (reply, promise) = env.create_deferred::<Response, Resolver>()?;
-        if state.released {
-            drop(state);
-            resolve_read(reply, None);
-        } else {
-            state.command = Some(command(&mut state));
-            state.reply = Some(reply);
-            self.worker.changed.notify_one();
-        }
+        *pending = Some(command(input_storage));
+        *pending_reply = Some(reply);
+        self.worker.changed.notify_one();
         Ok(promise)
     }
 }
@@ -454,15 +522,7 @@ impl SortWorker {
         thread::Builder::new()
             .name("genotype-fastq-sort".into())
             .spawn(move || {
-                let result = match plan {
-                    SortPlan::Memory {
-                        format,
-                        by,
-                        descending,
-                        dedup,
-                    } => backing.run_memory(format, by, descending, dedup),
-                    SortPlan::External { options, dedup } => backing.run_external(options, dedup),
-                };
+                let result = plan.run(&backing);
                 backing.finish(result);
             })
             .map_err(|error| Error::from_reason(error.to_string()))?;
@@ -479,17 +539,11 @@ impl SortWorker {
             let mut arena = SeqRecordArena::new();
             let mut sorter = EngineSorter::new(options, &mut arena);
 
-            loop {
-                match self.receive()? {
-                    Command::Push(batch) => {
-                        sorter.push_batch(&batch)?;
-                        self.lock().input_storage = Some(batch);
-                        self.publish(None)?;
-                    }
-                    Command::Finish => break,
-                    Command::Read(_) => return Err(invalid_transition()),
-                }
-            }
+            self.receive_input(|batch| {
+                sorter.push_batch(&batch)?;
+                self.lock().input_storage = Some(batch);
+                Ok(())
+            })?;
 
             sorter.begin_output()?
         };
@@ -501,38 +555,48 @@ impl SortWorker {
         Ok(drain.remaining())
     }
 
-    fn acknowledge_finish(&self) -> Result<(), EngineError> {
-        {
-            let mut state = self.lock();
-            state.ready = true;
-            state.input_storage = None;
+    // The worker owns the input protocol; the destination owns batch storage.
+    fn receive_input(
+        &self,
+        mut push: impl FnMut(EngineBatch) -> Result<(), EngineError>,
+    ) -> Result<(), EngineError> {
+        loop {
+            match self.receive(Mailbox::take_input)? {
+                InputCommand::Push(batch) => {
+                    push(batch)?;
+                    self.publish(None)?;
+                }
+                InputCommand::Finish => return Ok(()),
+            }
         }
-        self.publish(None)
+    }
+
+    fn acknowledge_finish(&self) -> Result<(), EngineError> {
+        let mut state = self.lock();
+        self.check_open()?;
+        let reply = state.reply.take().ok_or_else(invalid_transition)?;
+        state.mailbox = Mailbox::Output(None);
+        state.input_storage = None;
+        drop(state);
+
+        resolve_ack(reply);
+        Ok(())
     }
 
     fn run_memory(
         &self,
-        format: SortFormat,
-        by: SortBy,
-        descending: bool,
-        dedup: Option<DedupBy>,
+        sorter: &mut MemorySequenceSorter,
     ) -> Result<Option<EngineBatch>, EngineError> {
-        let mut sorter = MemorySequenceSorter::new(format, by, descending, dedup)?;
+        self.receive_input(|batch| sorter.push_batch(batch))?;
+        sorter.finish_input()?;
+        self.acknowledge_finish()?;
 
         loop {
-            match self.receive()? {
-                Command::Push(batch) => {
-                    sorter.push_batch(batch)?;
-                    self.publish(None)?;
-                }
-                Command::Finish => {
-                    sorter.finish_input()?;
-                    self.acknowledge_finish()?;
-                }
-                Command::Read(limit) => match sorter.read_batch(limit)? {
-                    Some(batch) => self.publish(Some(batch))?,
-                    None => return Ok(None),
-                },
+            let limit = self.receive(Mailbox::take_read)?;
+
+            match sorter.read_batch(limit)? {
+                Some(batch) => self.publish(Some(batch))?,
+                None => return Ok(None),
             }
         }
     }
@@ -572,10 +636,7 @@ impl<'a> ExternalBatchDrain<'a> {
             self.publish_batch()?;
         }
         if self.limit == 0 {
-            let Command::Read(records) = self.worker.receive()? else {
-                return Err(invalid_transition());
-            };
-            self.limit = records;
+            self.limit = self.worker.receive(Mailbox::take_read)?;
         }
 
         self.batch.push(fields, row_bytes)?;

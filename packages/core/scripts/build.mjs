@@ -11,6 +11,7 @@ import {
 import { dirname, join, resolve } from "path";
 import process from "process";
 import { fileURLToPath } from "url";
+import { packageExports } from "../../../scripts/package-exports.mjs";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
@@ -183,126 +184,6 @@ if (buildLib) {
     process.exit(1);
   }
 
-  // Configure exports for multiple entry points
-  const exports = {
-    ".": {
-      import: "./index.js",
-      require: "./index.js",
-      types: "./index.d.ts",
-    },
-    "./index": {
-      import: "./index.js",
-      require: "./index.js",
-      types: "./index.d.ts",
-    },
-    "./seqops": {
-      import: "./operations/index.js",
-      require: "./operations/index.js",
-      types: "./operations/index.d.ts",
-    },
-    "./types": {
-      import: "./types.js",
-      require: "./types.js",
-      types: "./types.d.ts",
-    },
-    "./errors": {
-      import: "./errors.js",
-      require: "./errors.js",
-      types: "./errors.d.ts",
-    },
-    "./constructors": {
-      import: "./constructors.js",
-      require: "./constructors.js",
-      types: "./constructors.d.ts",
-    },
-    "./genotype-string": {
-      import: "./genotype-string.js",
-      require: "./genotype-string.js",
-      types: "./genotype-string.d.ts",
-    },
-    "./backend/*": {
-      import: "./backend/*.js",
-      require: "./backend/*.js",
-      types: "./backend/*.d.ts",
-    },
-    "./backend": {
-      import: "./backend/index.js",
-      require: "./backend/index.js",
-      types: "./backend/index.d.ts",
-    },
-    "./compression": {
-      import: "./compression/index.js",
-      require: "./compression/index.js",
-      types: "./compression/index.d.ts",
-    },
-    "./compression/*": {
-      import: "./compression/*.js",
-      require: "./compression/*.js",
-      types: "./compression/*.d.ts",
-    },
-    "./formats": {
-      import: "./formats/index.js",
-      require: "./formats/index.js",
-      types: "./formats/index.d.ts",
-    },
-    "./formats/json": {
-      import: "./formats/json/index.js",
-      require: "./formats/json/index.js",
-      types: "./formats/json/index.d.ts",
-    },
-    "./formats/fastq": {
-      import: "./formats/fastq/index.js",
-      require: "./formats/fastq/index.js",
-      types: "./formats/fastq/index.d.ts",
-    },
-    "./formats/gtf": {
-      import: "./formats/gtf/index.js",
-      require: "./formats/gtf/index.js",
-      types: "./formats/gtf/index.d.ts",
-    },
-    "./formats/*": {
-      import: "./formats/*.js",
-      require: "./formats/*.js",
-      types: "./formats/*.d.ts",
-    },
-    "./io/*": {
-      import: "./io/*.js",
-      require: "./io/*.js",
-      types: "./io/*.d.ts",
-    },
-    "./operations": {
-      import: "./operations/index.js",
-      require: "./operations/index.js",
-      types: "./operations/index.d.ts",
-    },
-    "./operations/*": {
-      import: "./operations/*.js",
-      require: "./operations/*.js",
-      types: "./operations/*.d.ts",
-    },
-    "./operations/core/*": {
-      import: "./operations/core/*.js",
-      require: "./operations/core/*.js",
-      types: "./operations/core/*.d.ts",
-    },
-    "./operations/core/quality": {
-      import: "./operations/core/quality/index.js",
-      require: "./operations/core/quality/index.js",
-      types: "./operations/core/quality/index.d.ts",
-    },
-    "./operations/core/quality/*": {
-      import: "./operations/core/quality/*.js",
-      require: "./operations/core/quality/*.js",
-      types: "./operations/core/quality/*.d.ts",
-    },
-    "./operations/*/*": {
-      import: "./operations/*/*.js",
-      require: "./operations/*/*.js",
-      types: "./operations/*/*.d.ts",
-    },
-    "./package.json": "./package.json",
-  };
-
   writeFileSync(
     join(distDir, "package.json"),
     JSON.stringify(
@@ -320,7 +201,8 @@ if (buildLib) {
         homepage: packageJson.homepage,
         repository: packageJson.repository,
         bugs: packageJson.bugs,
-        exports,
+        exports: packageExports(packageJson.exports),
+        sideEffects: packageJson.sideEffects,
         dependencies: packageJson.dependencies,
       },
       null,

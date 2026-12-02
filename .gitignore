@@ -193,6 +193,7 @@
 !/scripts/
 !/scripts/consumer-check.mjs
 !/scripts/build-publish-artifacts.mjs
+!/scripts/package-exports.mjs
 
 # === CONSUMER E2E CONTRACT TESTS ===
 !/tests/

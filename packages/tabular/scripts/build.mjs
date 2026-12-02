@@ -2,6 +2,7 @@ import { spawnSync } from "node:child_process";
 import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { packageExports } from "../../../scripts/package-exports.mjs";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
@@ -82,40 +83,8 @@ const distPackageJson = {
   type: packageJson.type,
   main: "index.js",
   types: "index.d.ts",
-  sideEffects: ["./index.js", "./seqops-ext.js"],
-  exports: {
-    ".": {
-      import: "./index.js",
-      require: "./index.js",
-      types: "./index.d.ts",
-    },
-    "./dsv": {
-      import: "./dsv/index.js",
-      require: "./dsv/index.js",
-      types: "./dsv/index.d.ts",
-    },
-    "./dsv/*": {
-      import: "./dsv/*.js",
-      require: "./dsv/*.js",
-      types: "./dsv/*.d.ts",
-    },
-    "./errors": {
-      import: "./errors.js",
-      require: "./errors.js",
-      types: "./errors.d.ts",
-    },
-    "./fx2tab": {
-      import: "./fx2tab.js",
-      require: "./fx2tab.js",
-      types: "./fx2tab.d.ts",
-    },
-    "./seqops-ext": {
-      import: "./seqops-ext.js",
-      require: "./seqops-ext.js",
-      types: "./seqops-ext.d.ts",
-    },
-    "./package.json": "./package.json",
-  },
+  sideEffects: packageJson.sideEffects.map((path) => path.replace(/^\.\/dist\//, "./")),
+  exports: packageExports(packageJson.exports),
   dependencies: normalizeWorkspaceDeps(packageJson.dependencies),
   peerDependencies: packageJson.peerDependencies,
 };

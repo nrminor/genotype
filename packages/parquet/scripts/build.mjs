@@ -2,6 +2,7 @@ import { spawnSync } from "node:child_process";
 import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { packageExports } from "../../../scripts/package-exports.mjs";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
@@ -84,55 +85,8 @@ const distPackageJson = {
   type: packageJson.type,
   main: "index.js",
   types: "index.d.ts",
-  sideEffects: ["./index.js", "./seqops-ext.js", "./tabular-ext.js"],
-  exports: {
-    ".": {
-      import: "./index.js",
-      require: "./index.js",
-      types: "./index.d.ts",
-    },
-    "./seqops-ext": {
-      import: "./seqops-ext.js",
-      require: "./seqops-ext.js",
-      types: "./seqops-ext.d.ts",
-    },
-    "./tabular-ext": {
-      import: "./tabular-ext.js",
-      require: "./tabular-ext.js",
-      types: "./tabular-ext.d.ts",
-    },
-    "./reader": {
-      import: "./reader.js",
-      require: "./reader.js",
-      types: "./reader.d.ts",
-    },
-    "./writer": {
-      import: "./writer.js",
-      require: "./writer.js",
-      types: "./writer.d.ts",
-    },
-    "./arrow": {
-      import: "./arrow.js",
-      require: "./arrow.js",
-      types: "./arrow.d.ts",
-    },
-    "./wasm-init": {
-      import: "./wasm-init.js",
-      require: "./wasm-init.js",
-      types: "./wasm-init.d.ts",
-    },
-    "./errors": {
-      import: "./errors.js",
-      require: "./errors.js",
-      types: "./errors.d.ts",
-    },
-    "./version": {
-      import: "./version.js",
-      require: "./version.js",
-      types: "./version.d.ts",
-    },
-    "./package.json": "./package.json",
-  },
+  sideEffects: packageJson.sideEffects.map((path) => path.replace(/^\.\/dist\//, "./")),
+  exports: packageExports(packageJson.exports),
   dependencies: normalizeWorkspaceDeps(packageJson.dependencies),
   peerDependencies: packageJson.peerDependencies,
 };

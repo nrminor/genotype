@@ -48,7 +48,8 @@ export function resolveEmittedImports(distDir) {
     const file = join(distDir, relative);
     const source = readFileSync(file, "utf8");
     const { errors, program } = parseSync(file, source);
-    if (errors.length) throw new Error(file + ": " + errors.map(({ message }) => message).join("; "));
+    if (errors.length)
+      throw new Error(file + ": " + errors.map(({ message }) => message).join("; "));
 
     const output = new MagicString(source);
     for (const { end, value } of specifiers(program)) {

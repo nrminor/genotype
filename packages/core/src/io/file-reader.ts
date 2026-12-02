@@ -22,11 +22,11 @@ import { FilePathSchema, FileReaderOptionsSchema } from "@genotype/core/types";
 import { IOLayer, PlatformLayer } from "./layers";
 
 /** Typed error for file I/O failures within Effect pipelines. */
-export class FileIOError extends Schema.TaggedErrorClass<FileIOError>()("FileIOError", {
+export class FileIOError extends Schema.TaggedError<FileIOError>()("FileIOError", {
   message: Schema.String,
   filePath: Schema.String,
   operation: Schema.Literals(["read", "write", "stat", "open", "close", "seek"] as const),
-  cause: Schema.optional(Schema.Defect),
+  cause: Schema.optional(Schema.Defect()),
 }) {}
 
 const DEFAULT_OPTIONS = {

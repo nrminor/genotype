@@ -14,9 +14,9 @@ import * as wasmModule from "parquet-wasm/esm";
 
 const resolveParquetWasm = createRequire(import.meta.url).resolve;
 
-export class ParquetWasmInitError extends Schema.TaggedErrorClass<ParquetWasmInitError>()(
+export class ParquetWasmInitError extends Schema.TaggedError<ParquetWasmInitError>()(
   "ParquetWasmInitError",
-  { message: Schema.String, cause: Schema.optional(Schema.Defect) }
+  { message: Schema.String, cause: Schema.optional(Schema.Defect()) }
 ) {}
 
 export type ParquetWasmModule = typeof wasmModule;

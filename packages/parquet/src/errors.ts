@@ -4,20 +4,17 @@
 
 import { Schema } from "effect";
 
-export class ParquetWriteError extends Schema.TaggedErrorClass<ParquetWriteError>()(
+export class ParquetWriteError extends Schema.TaggedError<ParquetWriteError>()(
   "ParquetWriteError",
   {
     message: Schema.String,
     path: Schema.String,
-    cause: Schema.optional(Schema.Defect),
+    cause: Schema.optional(Schema.Defect()),
   }
 ) {}
 
-export class ParquetReadError extends Schema.TaggedErrorClass<ParquetReadError>()(
-  "ParquetReadError",
-  {
-    message: Schema.String,
-    path: Schema.String,
-    cause: Schema.optional(Schema.Defect),
-  }
-) {}
+export class ParquetReadError extends Schema.TaggedError<ParquetReadError>()("ParquetReadError", {
+  message: Schema.String,
+  path: Schema.String,
+  cause: Schema.optional(Schema.Defect()),
+}) {}

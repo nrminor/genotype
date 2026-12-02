@@ -48,7 +48,7 @@ import type {
 
 // ---------------------------------------------------------------------------
 
-export class NativeAddonNotFoundError extends Schema.TaggedErrorClass<NativeAddonNotFoundError>()(
+export class NativeAddonNotFoundError extends Schema.TaggedError<NativeAddonNotFoundError>()(
   "NativeAddonNotFoundError",
   { message: Schema.String }
 ) {}

@@ -31,7 +31,7 @@ import type {
 } from "./types";
 
 /** Backend method does not exist on this backend (null backend, or method not implemented). */
-export class BackendUnavailableError extends Schema.TaggedErrorClass<BackendUnavailableError>()(
+export class BackendUnavailableError extends Schema.TaggedError<BackendUnavailableError>()(
   "BackendUnavailableError",
   {
     method: Schema.String,
@@ -40,13 +40,13 @@ export class BackendUnavailableError extends Schema.TaggedErrorClass<BackendUnav
 ) {}
 
 /** Backend operation was attempted but failed due to I/O (file not found, permission denied, etc). */
-export class BackendIOError extends Schema.TaggedErrorClass<BackendIOError>()("BackendIOError", {
+export class BackendIOError extends Schema.TaggedError<BackendIOError>()("BackendIOError", {
   method: Schema.String,
   message: Schema.String,
 }) {}
 
 /** Backend operation was attempted but the data failed validation (corrupt, malformed, etc). */
-export class BackendValidationError extends Schema.TaggedErrorClass<BackendValidationError>()(
+export class BackendValidationError extends Schema.TaggedError<BackendValidationError>()(
   "BackendValidationError",
   {
     method: Schema.String,

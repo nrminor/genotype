@@ -32,9 +32,9 @@ const utf8_decoder = new TextDecoder();
  * early termination, or error. The stream pulls batches from the native
  * reader and flattens them into individual records.
  */
-function alignmentRecords(
-  acquire: Effect.Effect<AlignmentReaderHandle, BamError, BackendService>
-): Stream.Stream<AlignmentRecord, BamError, BackendService> {
+function alignmentRecords<E>(
+  acquire: Effect.Effect<AlignmentReaderHandle, E, BackendService>
+): Stream.Stream<AlignmentRecord, E | BamError, BackendService> {
   return Stream.unwrap(
     Effect.gen(function* () {
       const reader = yield* Effect.acquireRelease(acquire, (r) => Effect.sync(() => r.close()));
@@ -60,11 +60,9 @@ function alignmentRecords(
 }
 
 /**
- * Translate a BackendService reader acquisition into a BamError on failure.
+ * Report an unavailable backend as BamError; propagate other acquisition errors.
  */
-function acquireReaderFromPath(
-  filePath: string
-): Effect.Effect<AlignmentReaderHandle, BamError, BackendService> {
+function acquireReaderFromPath(filePath: string) {
   return BackendService.use((b) => b.createAlignmentReaderFromPath(filePath)).pipe(
     Effect.catchTag("BackendUnavailableError", (e) =>
       Effect.fail(new BamError(`BAM/SAM parsing requires a native or wasm backend: ${e.message}`))
@@ -73,11 +71,9 @@ function acquireReaderFromPath(
 }
 
 /**
- * Translate a BackendService reader acquisition from bytes into a BamError on failure.
+ * Report an unavailable backend as BamError; propagate other acquisition errors.
  */
-function acquireReaderFromBytes(
-  bytes: Uint8Array
-): Effect.Effect<AlignmentReaderHandle, BamError, BackendService> {
+function acquireReaderFromBytes(bytes: Uint8Array) {
   return BackendService.use((b) => b.createAlignmentReaderFromBytes(bytes)).pipe(
     Effect.catchTag("BackendUnavailableError", (e) =>
       Effect.fail(new BamError(`BAM/SAM parsing requires a native or wasm backend: ${e.message}`))

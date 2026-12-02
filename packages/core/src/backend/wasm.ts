@@ -32,9 +32,9 @@ import type {
   FastqWriterHandle,
 } from "./types";
 
-export class WasmInitializationError extends Schema.TaggedErrorClass<WasmInitializationError>()(
+export class WasmInitializationError extends Schema.TaggedError<WasmInitializationError>()(
   "WasmInitializationError",
-  { message: Schema.String, cause: Schema.optional(Schema.Defect) }
+  { message: Schema.String, cause: Schema.optional(Schema.Defect()) }
 ) {}
 
 type WasmModule = {

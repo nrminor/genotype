@@ -28,15 +28,12 @@ import {
   createStream as createZstdDecompressionStream,
 } from "./zstd";
 
-export class CompressionError extends Schema.TaggedErrorClass<CompressionError>()(
-  "CompressionError",
-  {
-    message: Schema.String,
-    format: Schema.Literals(["gzip", "zstd", "none"] as const),
-    operation: Schema.Literals(["detect", "decompress", "stream", "validate", "compress"] as const),
-    cause: Schema.optional(Schema.Defect),
-  }
-) {}
+export class CompressionError extends Schema.TaggedError<CompressionError>()("CompressionError", {
+  message: Schema.String,
+  format: Schema.Literals(["gzip", "zstd", "none"] as const),
+  operation: Schema.Literals(["detect", "decompress", "stream", "validate", "compress"] as const),
+  cause: Schema.optional(Schema.Defect()),
+}) {}
 
 export interface CompressionServiceShape {
   readonly compress: (

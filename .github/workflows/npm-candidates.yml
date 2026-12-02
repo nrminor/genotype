@@ -1,0 +1,117 @@
+name: Packed npm consumers
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  native:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: ubuntu-24.04, target: linux-x64-gnu }
+          - { runner: macos-15, target: darwin-arm64 }
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: jdx/mise-action@v2
+      - run: mise run bootstrap
+
+      - name: Build portable native addon
+        env:
+          # Override local target-cpu=native without changing the WASM build.
+          CARGO_ENCODED_RUSTFLAGS: ""
+        run: mise run build-native
+
+      - name: Verify expected addon
+        run: test -s "packages/core/src/native/index.${{ matrix.target }}.node"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: addon-${{ matrix.target }}
+          path: packages/core/src/native/index.${{ matrix.target }}.node
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@v4
+        if: matrix.target == 'linux-x64-gnu'
+        with:
+          name: addon-loader
+          path: |
+            packages/core/src/native/index.cjs
+            packages/core/src/native/index.d.ts
+          if-no-files-found: error
+
+  pack:
+    needs: native
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: jdx/mise-action@v2
+      - run: mise run bootstrap
+
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: addon-*
+          path: packages/core/src/native
+          merge-multiple: true
+
+      - name: Build common artifacts
+        run: |
+          mise run build-wasm
+          mise run build-lib
+          mise run build-publish-artifacts
+
+      - name: Pack and checksum the candidate
+        run: |
+          mise run check-consumer -- --pack-dir candidate
+          cd candidate
+          for package in core tabular parquet engine-wasm engine-linux-x64-gnu engine-darwin-arm64; do
+            test -s "genotype-$package.tgz"
+          done
+          sha256sum ./*.tgz > SHA256SUMS
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: npm-candidate
+          path: candidate/
+          if-no-files-found: error
+
+  consume:
+    needs: pack
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: ubuntu-24.04, target: linux-x64-gnu }
+          - { runner: macos-15, target: darwin-arm64 }
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: jdx/mise-action@v2
+      - run: mise run bootstrap
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: npm-candidate
+          path: candidate
+
+      - name: Verify candidate checksums
+        working-directory: candidate
+        run: shasum -a 256 -c SHA256SUMS
+
+      - name: Verify Linux Node and Chromium consumers
+        if: runner.os == 'Linux'
+        run: |
+          mise exec -- pnpm exec playwright install --with-deps chromium
+          mise run check-consumer -- --tarballs-dir candidate --native-target ${{ matrix.target }} --browser
+
+      - name: Verify macOS Node consumers
+        if: runner.os == 'macOS'
+        run: mise run check-consumer -- --tarballs-dir candidate --native-target ${{ matrix.target }}

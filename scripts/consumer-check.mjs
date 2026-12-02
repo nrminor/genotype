@@ -1,13 +1,38 @@
-import { cpSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import {
+  cpSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  writeFileSync,
+} from "node:fs";
 import { join, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { parseArgs } from "node:util";
 
 const projectRoot = resolve(fileURLToPath(new URL("..", import.meta.url)));
-const artifactsDir = mkdtempSync(join(tmpdir(), "genotype-consumer-artifacts-"));
 const templateDir = join(projectRoot, "tests", "consumer-e2e", "template");
 const publishRoot = join(projectRoot, "dist", "npm");
+const { values } = parseArgs({
+  options: {
+    browser: { type: "boolean" },
+    "pack-dir": { type: "string" },
+    "tarballs-dir": { type: "string" },
+    "native-target": { type: "string" },
+  },
+});
+const packDir = values["pack-dir"];
+const tarballsDir = values["tarballs-dir"];
+const expectedTarget = values["native-target"];
+if (packDir && (tarballsDir || expectedTarget || values.browser)) {
+  throw new Error("--pack-dir only packs an already staged candidate");
+}
+if (Boolean(tarballsDir) !== Boolean(expectedTarget)) {
+  throw new Error("--tarballs-dir and --native-target must be provided together");
+}
 
 const run = (command, args, cwd = projectRoot) => {
   const result = spawnSync(command, args, { cwd, stdio: "inherit" });
@@ -16,58 +41,68 @@ const run = (command, args, cwd = projectRoot) => {
   }
 };
 
-console.log("Building publish artifacts (core/tabular/parquet)...");
-run("pnpm", ["run", "build"]);
-run("pnpm", ["run", "build:publish-artifacts"]);
-
-const packageDirs = Object.fromEntries(
-  readdirSync(publishRoot, { withFileTypes: true })
-    .filter((entry) => entry.isDirectory())
-    .map((entry) => {
-      const dir = join(publishRoot, entry.name);
-      const packageJson = JSON.parse(readFileSync(join(dir, "package.json"), "utf8"));
-      return [packageJson.name, dir];
-    })
-);
-
-const packageTarballs = new Map();
 const tarballName = (packageName) => packageName.replace(/^@/, "").replaceAll("/", "-");
 
-console.log("Packing tarballs...");
-for (const [packageName, packageDir] of Object.entries(packageDirs)) {
-  const tarball = join(artifactsDir, `${tarballName(packageName)}.tgz`);
-  run("pnpm", ["--ignore-workspace", "pack", "--out", tarball], packageDir);
-  packageTarballs.set(packageName, tarball);
+function packStagedPackages(destination) {
+  console.log("Packing tarballs...");
+  for (const entry of readdirSync(publishRoot, { withFileTypes: true })) {
+    if (!entry.isDirectory()) continue;
+    const packageDir = join(publishRoot, entry.name);
+    const { name } = JSON.parse(readFileSync(join(packageDir, "package.json"), "utf8"));
+    const tarball = join(destination, `${tarballName(name)}.tgz`);
+    run("pnpm", ["--ignore-workspace", "pack", "--out", tarball], packageDir);
+  }
+}
+
+if (packDir) {
+  const destination = resolve(packDir);
+  mkdirSync(destination);
+  packStagedPackages(destination);
+  process.exit(0);
+}
+
+const artifactsDir = tarballsDir
+  ? resolve(tarballsDir)
+  : mkdtempSync(join(tmpdir(), "genotype-consumer-artifacts-"));
+if (!tarballsDir) {
+  console.log("Building publish artifacts (core/tabular/parquet)...");
+  run("pnpm", ["run", "build"]);
+  run("pnpm", ["run", "build:publish-artifacts"]);
+  packStagedPackages(artifactsDir);
 }
 
 const requireTarball = (packageName) => {
-  const tarball = packageTarballs.get(packageName);
-  if (!tarball) throw new Error(`Missing packed tarball for ${packageName}`);
+  const tarball = join(artifactsDir, `${tarballName(packageName)}.tgz`);
+  if (!existsSync(tarball)) throw new Error(`Missing packed tarball for ${packageName}`);
   return tarball;
 };
 
-const { nativeTarget } = await import("../packages/core/dist/backend/node-native.js");
+const nativeTarget =
+  expectedTarget ?? (await import("../packages/core/dist/backend/node-native.js")).nativeTarget;
 const nativePackageName = nativeTarget && `@genotype/engine-${nativeTarget}`;
-const nativeDependency = nativePackageName
-  ? { [nativePackageName]: `file:${requireTarball(nativePackageName)}` }
-  : {};
+if (nativePackageName) requireTarball(nativePackageName);
+// Resolve optional packages from this candidate, not npm, even on the other matrix leg.
+const nativeOverrides = Object.fromEntries(
+  readdirSync(artifactsDir)
+    .map((file) => /^genotype-engine-(?!wasm\.tgz$)([\w-]+)\.tgz$/.exec(file))
+    .filter(Boolean)
+    .map(([file, target]) => [`@genotype/engine-${target}`, `file:${join(artifactsDir, file)}`])
+);
 
-const writeConsumerPackageJson = (consumerDir, extraDependencies = {}) => {
+const writeConsumerPackageJson = (consumerDir) => {
   const packageJson = JSON.parse(readFileSync(join(consumerDir, "package.json"), "utf8"));
   packageJson.dependencies = {
     ...packageJson.dependencies,
     "@genotype/core": `file:${requireTarball("@genotype/core")}`,
     "@genotype/tabular": `file:${requireTarball("@genotype/tabular")}`,
     "@genotype/parquet": `file:${requireTarball("@genotype/parquet")}`,
-    "@genotype/engine-wasm": `file:${requireTarball("@genotype/engine-wasm")}`,
-    ...extraDependencies,
   };
   const overrides = {
     "@genotype/core": packageJson.dependencies["@genotype/core"],
     "@genotype/tabular": packageJson.dependencies["@genotype/tabular"],
     "@genotype/parquet": packageJson.dependencies["@genotype/parquet"],
-    "@genotype/engine-wasm": packageJson.dependencies["@genotype/engine-wasm"],
-    ...extraDependencies,
+    "@genotype/engine-wasm": `file:${requireTarball("@genotype/engine-wasm")}`,
+    ...nativeOverrides,
   };
   // JSON is valid YAML. Match the workspace policy for this optional accelerator.
   const installConfig = { overrides, allowBuilds: { "msgpackr-extract": false } };
@@ -75,10 +110,10 @@ const writeConsumerPackageJson = (consumerDir, extraDependencies = {}) => {
   writeFileSync(join(consumerDir, "package.json"), `${JSON.stringify(packageJson, null, 2)}\n`);
 };
 
-const runConsumer = (label, extraDependencies, scripts, installFlags = []) => {
+const runConsumer = (label, scripts, installFlags = []) => {
   const consumerDir = mkdtempSync(join(tmpdir(), `genotype-consumer-${label}-`));
   cpSync(templateDir, consumerDir, { recursive: true });
-  writeConsumerPackageJson(consumerDir, extraDependencies);
+  writeConsumerPackageJson(consumerDir);
   console.log(`Running ${label} consumer check in ${consumerDir}`);
   run("pnpm", ["install", "--no-frozen-lockfile", ...installFlags], consumerDir);
   for (const script of scripts) {
@@ -87,16 +122,16 @@ const runConsumer = (label, extraDependencies, scripts, installFlags = []) => {
   return consumerDir;
 };
 
-if (process.argv.includes("--browser")) {
-  const consumerDir = runConsumer("browser", nativeDependency, []);
+if (values.browser) {
+  const consumerDir = runConsumer("browser", []);
   run(process.execPath, ["scripts/browser-consumer.mjs", consumerDir]);
 }
 
 if (nativePackageName) {
-  runConsumer("native", nativeDependency, ["check", "runtime:engine-native"]);
-  runConsumer("missing-native", {}, ["runtime:missing-native"], ["--no-optional"]);
+  runConsumer("native", ["check", "runtime:engine-native"]);
+  runConsumer("missing-native", ["runtime:missing-native"], ["--no-optional"]);
 } else {
-  runConsumer("wasm", {}, ["check", "runtime:engine-wasm"]);
+  runConsumer("wasm", ["check", "runtime:engine-wasm"]);
 }
 
 console.log("✅ External consumer checks passed");

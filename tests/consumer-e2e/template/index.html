@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>GenoType packed browser consumer</title>
+  </head>
+  <body>
+    <script type="module">
+      import { FastaParser, seqops } from "@genotype/core";
+
+      try {
+        const input = new FastaParser().parseString(">b\nTT\n>a\nAA\n>dup\nAA\n");
+        const rows = await seqops(input).sort({ dedup: "sequence" }).collect();
+        window.smoke = { rows: rows.map((row) => `${row.id}:${row.sequence.toString()}`) };
+      } catch (error) {
+        window.smoke = { error: String(error) };
+      }
+    </script>
+  </body>
+</html>

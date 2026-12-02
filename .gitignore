@@ -192,6 +192,7 @@
 !/packages/parquet/scripts/build.mjs
 !/scripts/
 !/scripts/consumer-check.mjs
+!/scripts/browser-consumer.mjs
 !/scripts/build-publish-artifacts.mjs
 !/scripts/package-exports.mjs
 !/scripts/resolve-emitted-imports.mjs
@@ -203,6 +204,7 @@
 !/tests/consumer-e2e/template/
 !/tests/consumer-e2e/template/*.json
 !/tests/consumer-e2e/template/*.ts
+!/tests/consumer-e2e/template/index.html
 
 # === GITHUB WORKFLOWS ===
 # CI/CD and automation

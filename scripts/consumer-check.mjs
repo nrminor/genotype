@@ -88,11 +88,21 @@ const runConsumer = (label, extraDependencies, scripts) => {
   for (const script of scripts) {
     run("pnpm", ["run", script], consumerDir);
   }
+  return consumerDir;
 };
+
+const nativePackageName = currentNativePackageName();
+if (process.argv.includes("--browser")) {
+  const nativeDependency =
+    nativePackageName && packageTarballs.has(nativePackageName)
+      ? { [nativePackageName]: `file:${requireTarball(nativePackageName)}` }
+      : {};
+  const consumerDir = runConsumer("browser", nativeDependency, []);
+  run(process.execPath, ["scripts/browser-consumer.mjs", consumerDir]);
+}
 
 runConsumer("wasm", {}, ["check", "runtime:engine-wasm"]);
 
-const nativePackageName = currentNativePackageName();
 if (nativePackageName && packageTarballs.has(nativePackageName)) {
   runConsumer("native", { [nativePackageName]: `file:${requireTarball(nativePackageName)}` }, [
     "runtime:engine-native",

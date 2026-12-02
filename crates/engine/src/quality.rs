@@ -73,15 +73,14 @@ unsafe fn sum_bytes_avx2(input: &[u8]) -> u64 {
 /// chunks = 65,025 per lane, which fits in `u16`). Flushes to a `u64`
 /// running total every 255 chunks to prevent `u16` overflow.
 fn sum_bytes_generic<const N: usize>(input: &[u8]) -> u64 {
-    let chunks = input.chunks_exact(N);
-    let remainder = chunks.remainder();
+    let (chunks, remainder) = input.as_chunks::<N>();
 
     let mut total: u64 = 0;
     let mut accum = Simd::<u16, N>::splat(0);
     let mut chunk_count: u32 = 0;
 
     for chunk in chunks {
-        let vec = Simd::<u8, N>::from_slice(chunk);
+        let vec = Simd::<u8, N>::from_array(*chunk);
         // Widen u8 lanes to u16 before adding to avoid overflow.
         // Simd<u8, N> doesn't directly cast to Simd<u16, N> because the
         // lane count changes, so we convert via arrays.
@@ -271,12 +270,11 @@ fn quality_bin_generic<const N: usize>(
     boundaries: &[u8],
     representatives: &[u8],
 ) {
-    let chunks = input.chunks_exact(N);
-    let remainder = chunks.remainder();
+    let (chunks, remainder) = input.as_chunks::<N>();
     let mut offset = 0;
 
     for chunk in chunks {
-        let vec = Simd::<u8, N>::from_slice(chunk);
+        let vec = Simd::<u8, N>::from_array(*chunk);
         let result = quality_bin_simd(vec, boundaries, representatives);
         out[offset..offset + N].copy_from_slice(&result.to_array());
         offset += N;

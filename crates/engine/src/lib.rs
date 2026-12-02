@@ -751,13 +751,13 @@ mod tests {
     #[test]
     fn grep_empty_batch() {
         let results = grep_batch(&[], &[0], b"GATC", 0, false, false).unwrap();
-        assert!(results.is_empty());
+        assert_eq!(results, [] as [u8; 0]);
     }
 
     #[test]
     fn grep_empty_offsets() {
         let results = grep_batch(&[], &[], b"GATC", 0, false, false).unwrap();
-        assert!(results.is_empty());
+        assert_eq!(results, [] as [u8; 0]);
     }
 
     #[test]
@@ -863,7 +863,7 @@ mod tests {
     #[test]
     fn find_pattern_empty() {
         let result = find_pattern_batch(&[], &[0], b"GATC", 0, false).unwrap();
-        assert!(result.starts.is_empty());
+        assert_eq!(result.starts, [] as [u32; 0]);
         assert_eq!(result.match_offsets, vec![0]);
     }
 
@@ -941,7 +941,7 @@ mod tests {
     #[test]
     fn classify_empty() {
         let result = classify_batch(&[], &[0]).unwrap();
-        assert!(result.counts.is_empty());
+        assert_eq!(result.counts, [] as [u32; 0]);
     }
 
     #[test]
@@ -965,7 +965,7 @@ mod tests {
     #[test]
     fn check_valid_empty() {
         let result = check_valid_batch(&[], &[0], ValidationMode::StrictDna).unwrap();
-        assert!(result.is_empty());
+        assert_eq!(result, [] as [u8; 0]);
     }
 
     #[test]
@@ -988,7 +988,7 @@ mod tests {
     #[test]
     fn replace_invalid_empty() {
         let result = replace_invalid_batch(&[], &[0], ValidationMode::StrictDna, "N").unwrap();
-        assert!(result.data.is_empty());
+        assert_eq!(result.data, [] as [u8; 0]);
     }
 
     #[test]
@@ -1020,7 +1020,7 @@ mod tests {
     #[test]
     fn quality_avg_empty() {
         let results = quality_avg_batch(&[], &[0], 33).unwrap();
-        assert!(results.is_empty());
+        assert_eq!(results, [] as [f64; 0]);
     }
 
     #[test]
@@ -1052,7 +1052,7 @@ mod tests {
     #[test]
     fn quality_trim_empty() {
         let results = quality_trim_batch(&[], &[0], 33, 20.0, 4, true, true).unwrap();
-        assert!(results.is_empty());
+        assert_eq!(results, [] as [u32; 0]);
     }
 
     #[test]
@@ -1086,7 +1086,7 @@ mod tests {
     #[test]
     fn quality_bin_empty() {
         let result = quality_bin_batch(&[], &[0], &[53], &[40, 63]).unwrap();
-        assert!(result.data.is_empty());
+        assert_eq!(result.data, [] as [u8; 0]);
         assert_eq!(result.offsets, vec![0]);
     }
 
@@ -1209,7 +1209,7 @@ mod tests {
     #[test]
     fn hash_empty() {
         let result = hash_batch(&[], &[0], false).unwrap();
-        assert!(result.is_empty());
+        assert_eq!(result, [] as [u8; 0]);
     }
 
     #[test]

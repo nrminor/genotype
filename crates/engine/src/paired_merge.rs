@@ -440,7 +440,7 @@ mod tests {
         assert_eq!(result.status, vec![1]);
         assert_eq!(result.sequence_offsets.len(), 2);
         assert_eq!(result.sequence_data.len(), result.quality_data.len());
-        assert!(!result.sequence_data.is_empty());
+        assert_ne!(result.sequence_data, [] as [u8; 0]);
     }
 
     #[test]

@@ -57,12 +57,11 @@ unsafe fn complement_avx2(input: &[u8], out: &mut [u8], rna: bool) {
 }
 
 fn complement_generic<const N: usize>(input: &[u8], out: &mut [u8], rna: bool) {
-    let chunks = input.chunks_exact(N);
-    let remainder = chunks.remainder();
+    let (chunks, remainder) = input.as_chunks::<N>();
     let mut offset = 0;
 
     for chunk in chunks {
-        let vec = Simd::<u8, N>::from_slice(chunk);
+        let vec = Simd::<u8, N>::from_array(*chunk);
         let result = complement_simd(vec, rna);
         out[offset..offset + N].copy_from_slice(&result.to_array());
         offset += N;
@@ -295,12 +294,11 @@ unsafe fn to_rna_avx2(input: &[u8], out: &mut [u8]) {
 }
 
 fn to_rna_generic<const N: usize>(input: &[u8], out: &mut [u8]) {
-    let chunks = input.chunks_exact(N);
-    let remainder = chunks.remainder();
+    let (chunks, remainder) = input.as_chunks::<N>();
     let mut offset = 0;
 
     for chunk in chunks {
-        let vec = Simd::<u8, N>::from_slice(chunk);
+        let vec = Simd::<u8, N>::from_array(*chunk);
         let case_bits = vec & Simd::splat(0x20);
         let upper = vec & Simd::splat(!0x20);
         let is_t = upper.simd_eq(Simd::splat(b'T'));
@@ -352,12 +350,11 @@ unsafe fn to_dna_avx2(input: &[u8], out: &mut [u8]) {
 }
 
 fn to_dna_generic<const N: usize>(input: &[u8], out: &mut [u8]) {
-    let chunks = input.chunks_exact(N);
-    let remainder = chunks.remainder();
+    let (chunks, remainder) = input.as_chunks::<N>();
     let mut offset = 0;
 
     for chunk in chunks {
-        let vec = Simd::<u8, N>::from_slice(chunk);
+        let vec = Simd::<u8, N>::from_array(*chunk);
         let case_bits = vec & Simd::splat(0x20);
         let upper = vec & Simd::splat(!0x20);
         let is_u = upper.simd_eq(Simd::splat(b'U'));
@@ -409,12 +406,11 @@ unsafe fn uppercase_avx2(input: &[u8], out: &mut [u8]) {
 }
 
 fn uppercase_generic<const N: usize>(input: &[u8], out: &mut [u8]) {
-    let chunks = input.chunks_exact(N);
-    let remainder = chunks.remainder();
+    let (chunks, remainder) = input.as_chunks::<N>();
     let mut offset = 0;
 
     for chunk in chunks {
-        let vec = Simd::<u8, N>::from_slice(chunk);
+        let vec = Simd::<u8, N>::from_array(*chunk);
         let is_lower = vec.simd_ge(Simd::splat(b'a')) & vec.simd_le(Simd::splat(b'z'));
         let uppered = vec & Simd::splat(!0x20);
         let result = is_lower.select(uppered, vec);
@@ -463,12 +459,11 @@ unsafe fn lowercase_avx2(input: &[u8], out: &mut [u8]) {
 }
 
 fn lowercase_generic<const N: usize>(input: &[u8], out: &mut [u8]) {
-    let chunks = input.chunks_exact(N);
-    let remainder = chunks.remainder();
+    let (chunks, remainder) = input.as_chunks::<N>();
     let mut offset = 0;
 
     for chunk in chunks {
-        let vec = Simd::<u8, N>::from_slice(chunk);
+        let vec = Simd::<u8, N>::from_array(*chunk);
         let is_upper = vec.simd_ge(Simd::splat(b'A')) & vec.simd_le(Simd::splat(b'Z'));
         let lowered = vec | Simd::splat(0x20);
         let result = is_upper.select(lowered, vec);
@@ -517,11 +512,10 @@ unsafe fn remove_gaps_avx2(input: &[u8], gap_chars: &[u8], out: &mut [u8]) -> us
 fn remove_gaps_generic<const N: usize>(input: &[u8], gap_chars: &[u8], out: &mut [u8]) -> usize {
     let mut write_cursor = 0;
 
-    let chunks = input.chunks_exact(N);
-    let remainder = chunks.remainder();
+    let (chunks, remainder) = input.as_chunks::<N>();
 
     for chunk in chunks {
-        let vec = Simd::<u8, N>::from_slice(chunk);
+        let vec = Simd::<u8, N>::from_array(*chunk);
         let mut is_gap = Mask::<i8, N>::splat(false);
         for &gap in gap_chars {
             is_gap |= vec.simd_eq(Simd::splat(gap));
@@ -605,14 +599,13 @@ fn replace_invalid_generic<const N: usize>(
     replacement: u8,
     out: &mut [u8],
 ) {
-    let chunks = input.chunks_exact(N);
-    let remainder = chunks.remainder();
+    let (chunks, remainder) = input.as_chunks::<N>();
     let mut offset = 0;
 
     let repl = Simd::splat(replacement);
 
     for chunk in chunks {
-        let vec = Simd::<u8, N>::from_slice(chunk);
+        let vec = Simd::<u8, N>::from_array(*chunk);
         let valid = crate::classify::compute_valid_mask(vec, mode);
         let result = valid.select(vec, repl);
         out[offset..offset + N].copy_from_slice(&result.to_array());
@@ -664,12 +657,11 @@ unsafe fn replace_ambiguous_avx2(input: &[u8], replacement: u8, out: &mut [u8]) 
 }
 
 fn replace_ambiguous_generic<const N: usize>(input: &[u8], replacement: u8, out: &mut [u8]) {
-    let chunks = input.chunks_exact(N);
-    let remainder = chunks.remainder();
+    let (chunks, remainder) = input.as_chunks::<N>();
     let mut offset = 0;
 
     for chunk in chunks {
-        let vec = Simd::<u8, N>::from_slice(chunk);
+        let vec = Simd::<u8, N>::from_array(*chunk);
         let upper = vec & Simd::splat(!0x20);
         let is_standard = upper.simd_eq(Simd::splat(b'A'))
             | upper.simd_eq(Simd::splat(b'C'))

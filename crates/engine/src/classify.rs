@@ -68,8 +68,7 @@ unsafe fn classify_avx2(input: &[u8], counts: &mut [u32; NUM_CLASSES]) {
 }
 
 fn classify_generic<const N: usize>(input: &[u8], counts: &mut [u32; NUM_CLASSES]) {
-    let chunks = input.chunks_exact(N);
-    let remainder = chunks.remainder();
+    let (chunks, remainder) = input.as_chunks::<N>();
 
     let mut accum = [Simd::<u8, N>::splat(0); NUM_CLASSES];
     let mut chunk_count = 0u32;
@@ -78,7 +77,7 @@ fn classify_generic<const N: usize>(input: &[u8], counts: &mut [u32; NUM_CLASSES
     let zero = Simd::splat(0u8);
 
     for chunk in chunks {
-        let vec = Simd::<u8, N>::from_slice(chunk);
+        let vec = Simd::<u8, N>::from_array(*chunk);
         let upper = vec & Simd::splat(!0x20);
 
         let is_a = upper.simd_eq(Simd::splat(b'A'));
@@ -225,11 +224,10 @@ unsafe fn check_valid_avx2(input: &[u8], mode: ValidMode) -> bool {
 }
 
 fn check_valid_generic<const N: usize>(input: &[u8], mode: ValidMode) -> bool {
-    let chunks = input.chunks_exact(N);
-    let remainder = chunks.remainder();
+    let (chunks, remainder) = input.as_chunks::<N>();
 
     for chunk in chunks {
-        let vec = Simd::<u8, N>::from_slice(chunk);
+        let vec = Simd::<u8, N>::from_array(*chunk);
         if !chunk_is_valid(vec, mode) {
             return false;
         }

@@ -434,22 +434,36 @@ fn parse_validation_mode(mode: &str) -> Result<engine::ValidationMode, JsError> 
     }
 }
 
-#[wasm_bindgen(getter_with_clone)]
+#[wasm_bindgen]
 pub struct WasmAlignmentBatch {
     pub count: u32,
+    #[wasm_bindgen(getter_with_clone)]
     pub format: String,
+    #[wasm_bindgen(getter_with_clone)]
     pub qname_data: Vec<u8>,
+    #[wasm_bindgen(getter_with_clone)]
     pub qname_offsets: Vec<u32>,
+    #[wasm_bindgen(getter_with_clone)]
     pub sequence_data: Vec<u8>,
+    #[wasm_bindgen(getter_with_clone)]
     pub sequence_offsets: Vec<u32>,
+    #[wasm_bindgen(getter_with_clone)]
     pub quality_data: Vec<u8>,
+    #[wasm_bindgen(getter_with_clone)]
     pub quality_offsets: Vec<u32>,
+    #[wasm_bindgen(getter_with_clone)]
     pub cigar_data: Vec<u8>,
+    #[wasm_bindgen(getter_with_clone)]
     pub cigar_offsets: Vec<u32>,
+    #[wasm_bindgen(getter_with_clone)]
     pub rname_data: Vec<u8>,
+    #[wasm_bindgen(getter_with_clone)]
     pub rname_offsets: Vec<u32>,
+    #[wasm_bindgen(getter_with_clone)]
     pub flags: Vec<u16>,
+    #[wasm_bindgen(getter_with_clone)]
     pub positions: Vec<i32>,
+    #[wasm_bindgen(getter_with_clone)]
     pub mapping_qualities: Vec<u8>,
 }
 
@@ -475,8 +489,9 @@ impl From<engine::alignment::AlignmentBatch> for WasmAlignmentBatch {
     }
 }
 
-#[wasm_bindgen(getter_with_clone)]
+#[wasm_bindgen]
 pub struct WasmReferenceSequenceInfo {
+    #[wasm_bindgen(getter_with_clone)]
     pub name: String,
     pub length: u32,
 }
@@ -518,16 +533,24 @@ impl WasmAlignmentReader {
     }
 }
 
-#[wasm_bindgen(getter_with_clone)]
+#[wasm_bindgen]
 pub struct WasmFastqBatch {
     pub count: u32,
+    #[wasm_bindgen(getter_with_clone)]
     pub name_data: Vec<u8>,
+    #[wasm_bindgen(getter_with_clone)]
     pub name_offsets: Vec<u32>,
+    #[wasm_bindgen(getter_with_clone)]
     pub description_data: Vec<u8>,
+    #[wasm_bindgen(getter_with_clone)]
     pub description_offsets: Vec<u32>,
+    #[wasm_bindgen(getter_with_clone)]
     pub sequence_data: Vec<u8>,
+    #[wasm_bindgen(getter_with_clone)]
     pub sequence_offsets: Vec<u32>,
+    #[wasm_bindgen(getter_with_clone)]
     pub quality_data: Vec<u8>,
+    #[wasm_bindgen(getter_with_clone)]
     pub quality_offsets: Vec<u32>,
 }
 
@@ -648,14 +671,20 @@ impl WasmFastqReader {
     }
 }
 
-#[wasm_bindgen(getter_with_clone)]
+#[wasm_bindgen]
 pub struct WasmFastaBatch {
     pub count: u32,
+    #[wasm_bindgen(getter_with_clone)]
     pub name_data: Vec<u8>,
+    #[wasm_bindgen(getter_with_clone)]
     pub name_offsets: Vec<u32>,
+    #[wasm_bindgen(getter_with_clone)]
     pub description_data: Vec<u8>,
+    #[wasm_bindgen(getter_with_clone)]
     pub description_offsets: Vec<u32>,
+    #[wasm_bindgen(getter_with_clone)]
     pub sequence_data: Vec<u8>,
+    #[wasm_bindgen(getter_with_clone)]
     pub sequence_offsets: Vec<u32>,
 }
 

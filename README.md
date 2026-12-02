@@ -86,6 +86,9 @@ bioinformatic processing programs is what GenoType is all about.
 > GenoType is not published to npm yet. Installed-package support is still
 > being qualified.
 
+The Linux x64 GNU npm addon requires an AVX2-capable CPU. It does not
+automatically select another backend on older Linux x64 CPUs.
+
 ## Development
 
 Install [mise](https://mise.jdx.dev/), rustup, and a native compiler toolchain

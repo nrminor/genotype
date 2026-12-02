@@ -24,10 +24,10 @@ jobs:
       - uses: jdx/mise-action@v2
       - run: mise run bootstrap
 
-      - name: Build portable native addon
+      - name: Build native addon for the release CPU baseline
         env:
-          # Override local target-cpu=native without changing the WASM build.
-          CARGO_ENCODED_RUSTFLAGS: ""
+          # Require AVX2 on Linux x64, not other features of the build host.
+          CARGO_ENCODED_RUSTFLAGS: ${{ matrix.target == 'linux-x64-gnu' && '-Ctarget-feature=+avx2' || '' }}
         run: mise run build-native
 
       - name: Verify expected addon

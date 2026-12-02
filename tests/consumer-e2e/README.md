@@ -11,4 +11,6 @@ The packed npm workflow builds both native addons, stages the complete set,
 and uses `mise run check-consumer -- --pack-dir candidate` to pack it once.
 For an already packed candidate, run
 `mise run check-consumer -- --tarballs-dir candidate --native-target darwin-arm64`
-(use `linux-x64-gnu` on Linux). This mode does not rebuild or repack.
+(use `linux-x64-gnu` on Linux GNU). On a Node target that should use WASM,
+pass `--node-wasm` instead of `--native-target`. These modes do not rebuild or
+repack. CI tests both the glibc 2.34 native floor and Node WASM on Linux musl.

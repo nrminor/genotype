@@ -1,10 +1,9 @@
-import { transformBatch } from "@genotype/core/backend/service";
-import { getNodeNativeKernelSync } from "@genotype/core/backend/node-native";
+import assert from "node:assert/strict";
+import { BackendService, backendRuntime, transformBatch } from "@genotype/core/backend/service";
 import type { TransformOp } from "@genotype/core/backend/kernel-types";
 
-if (getNodeNativeKernelSync()) {
-  throw new Error("wasm fallback check unexpectedly resolved a native engine");
-}
+const backend = await backendRuntime.runPromise(BackendService.useSync((service) => service.kind));
+assert.equal(backend, "wasm");
 
 const result = await transformBatch(
   new TextEncoder().encode("ACGT"),
@@ -13,8 +12,6 @@ const result = await transformBatch(
 );
 const text = new TextDecoder().decode(result.data);
 
-if (text !== "TGCA") {
-  throw new Error(`wasm engine returned unexpected transform result: ${text}`);
-}
+assert.equal(text, "TGCA");
 
-console.log("wasm engine fallback runtime smoke passed");
+console.log("Installed Node WASM selection and transform passed");

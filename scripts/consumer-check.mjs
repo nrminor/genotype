@@ -22,16 +22,21 @@ const { values } = parseArgs({
     "pack-dir": { type: "string" },
     "tarballs-dir": { type: "string" },
     "native-target": { type: "string" },
+    "node-wasm": { type: "boolean" },
   },
 });
 const packDir = values["pack-dir"];
 const tarballsDir = values["tarballs-dir"];
 const expectedTarget = values["native-target"];
-if (packDir && (tarballsDir || expectedTarget || values.browser)) {
+const expectNodeWasm = values["node-wasm"];
+if (packDir && (tarballsDir || expectedTarget || expectNodeWasm || values.browser)) {
   throw new Error("--pack-dir only packs an already staged candidate");
 }
-if (Boolean(tarballsDir) !== Boolean(expectedTarget)) {
-  throw new Error("--tarballs-dir and --native-target must be provided together");
+if (
+  (expectedTarget && expectNodeWasm) ||
+  Boolean(tarballsDir) !== Boolean(expectedTarget || expectNodeWasm)
+) {
+  throw new Error("--tarballs-dir requires exactly one of --native-target or --node-wasm");
 }
 
 const run = (command, args, cwd = projectRoot) => {
@@ -77,8 +82,9 @@ const requireTarball = (packageName) => {
   return tarball;
 };
 
-const nativeTarget =
-  expectedTarget ?? (await import("../packages/core/dist/backend/node-native.js")).nativeTarget;
+const nativeTarget = tarballsDir
+  ? expectedTarget
+  : (await import("../packages/core/dist/backend/node-native.js")).nativeTarget;
 const nativePackageName = nativeTarget && `@genotype/engine-${nativeTarget}`;
 if (nativePackageName) requireTarball(nativePackageName);
 // Resolve optional packages from this candidate, not npm, even on the other matrix leg.

@@ -115,3 +115,54 @@ jobs:
       - name: Verify macOS Node consumers
         if: runner.os == 'macOS'
         run: mise run check-consumer -- --tarballs-dir candidate --native-target ${{ matrix.target }}
+
+  linux-compatibility:
+    needs: pack
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - libc: glibc-2.34
+            image: almalinux:9@sha256:02df05719ef287ebd0df0a1eedb9172a00bd70703aed7b25660e426b8e0d6047
+          - libc: musl
+            image: node:26.14.0-alpine@sha256:0b8e30cad39525bc7475b098af04fae90f37a981945a51bc129288087ec9129f
+    steps:
+      - uses: actions/checkout@v4
+      - uses: jdx/mise-action@v2
+        if: matrix.libc == 'glibc-2.34'
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: npm-candidate
+          path: candidate
+
+      - name: Verify installed consumers on ${{ matrix.libc }}
+        env:
+          IMAGE: ${{ matrix.image }}
+          LIBC: ${{ matrix.libc }}
+        run: |
+          set -euo pipefail
+          mounts=()
+          if [ "$LIBC" = glibc-2.34 ]; then
+            mounts+=(--volume "$(mise where node):/opt/node:ro")
+          fi
+          docker run --rm --platform linux/amd64 --volume "$PWD:/repo:ro" \
+            --workdir /repo --env LIBC "${mounts[@]}" "$IMAGE" sh -eu -c '
+              export PATH="/opt/node/bin:/tmp/qa/bin:$PATH"
+              (cd candidate && sha256sum -c SHA256SUMS)
+              node -e "
+                const assert = require(\"node:assert/strict\");
+                const { arch, platform, glibcVersionRuntime } = process.report.getReport().header;
+                assert.equal(arch, \"x64\");
+                assert.equal(platform, \"linux\");
+                assert.equal(glibcVersionRuntime, process.env.LIBC === \"musl\" ? undefined : \"2.34\");
+              "
+              npm install --global --prefix /tmp/qa "$(node -p "require(\"./package.json\").packageManager")"
+              if [ "$LIBC" = musl ]; then
+                set -- --node-wasm
+              else
+                set -- --native-target linux-x64-gnu
+              fi
+              node scripts/consumer-check.mjs --tarballs-dir candidate "$@"
+            '

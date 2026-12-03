@@ -15,7 +15,7 @@
 
 import { describe, expect, test } from "vitest";
 import { createFastaRecord, createFastqRecord } from "@genotype/core/constructors";
-import { SeqOps } from "@genotype/core";
+import { SeqOps } from "@genotype/core/operations";
 import { SubseqExtractor } from "@genotype/core/operations/subseq";
 import type { AbstractSequence } from "@genotype/core/types";
 import "../matchers";

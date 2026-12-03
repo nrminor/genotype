@@ -11,14 +11,7 @@
 
 ## GenoType's Goal
 
-GenoType's goal is to fill a gap in the TypeScript ecosystem by providing a fully
-type-safe, performant, idiomatic library for parsing and processing genomic data in any
-of the major bioinformatic data formats. It's built with an obsession with developer
-experience and enables users to compose their own pipelines of sequence transformations
-in a fluent [DSL](https://en.wikipedia.org/wiki/Domain-specific_language). For example,
-the following "pipeline", mirroring a Unix pipeline of operations from the excellent
-[Seqkit command line interface](https://bioinf.shenwei.me/seqkit/), can be composed in
-TypeScript like so:
+GenoType's goal is to fill a gap in the TypeScript ecosystem by providing a fully type-safe, performant, idiomatic library for parsing and processing genomic data in any of the major bioinformatic data formats. It's built with an obsession with developer experience and enables users to compose their own pipelines of sequence transformations in a fluent [DSL](https://en.wikipedia.org/wiki/Domain-specific_language). For example, the following "pipeline", mirroring a Unix pipeline of operations from the excellent [Seqkit command line interface](https://bioinf.shenwei.me/seqkit/), can be composed in TypeScript like so:
 
 ```typescript
 import { seqops } from "@genotype/core";
@@ -32,65 +25,34 @@ const results = await seqops(genomeSequences)
   .writeFasta("analyzed_genome.fasta");
 ```
 
-A majority of features provided in SeqKit will also be provided by GenoType,
-plus some extra goodies that make sense in the context of a TypeScript library
-(e.g., K-mer set algebra or higher-order function combinators).
+A majority of features provided in SeqKit will also be provided by GenoType, plus some extra goodies that make sense in the context of a TypeScript library (e.g., K-mer set algebra or higher-order function combinators).
 
 ### Fast internals
 
-Where possible, GenoType delegates sequence operations to SIMD accelerated kernels
-implemented in Rust. These optimizations, together with the overall speed of modern
-JavaScript runtimes, make GenoType's performance competitive with if not better than
-SeqKit, which is implemented in Go and was one of the inspirations behind GenoType's DSL
-(benchmarks coming soon!). Additionally, Rust compiles both to native extensions as well
-as WebAssembly modules, which means GenoType's SIMD kernels can run on the server, in
-the browser, or anywhere in between.
+Where possible, GenoType delegates sequence operations to SIMD accelerated kernels implemented in Rust. These optimizations, together with the overall speed of modern JavaScript runtimes, make GenoType's performance competitive with if not better than SeqKit, which is implemented in Go and was one of the inspirations behind GenoType's DSL (benchmarks coming soon!). Additionally, Rust compiles both to native extensions as well as WebAssembly modules, which means GenoType's SIMD kernels can run on the server, in the browser, or anywhere in between.
 
 ### Runtime-Agnostic Architecture
 
-GenoType uses [Effect](https://effect.website/) as its internal standard library for
-file I/O, management of our native/WASM engine kernels, runtime control like interruption,
-and platform-specific operations. This architectural choice makes GenoType
-runtime-agnostic, running equivalently in Node.js, Bun, Deno, and the browser.
+GenoType uses [Effect](https://effect.website/) as its internal standard library for file I/O, management of our native/WASM engine kernels, runtime control like interruption, and platform-specific operations. This architectural choice makes GenoType runtime-agnostic, running equivalently in Node.js, Bun, Deno, and the browser.
 
 ### Portable Scripting
 
-GenoType was designed with scripting in mind. As of 2026, the story for
-scripting in JavaScript and TypeScript is exceptionally good, a fact that is
-underappreciated in data science and bioinformatics. Runtimes like
-[Bun](https://bun.com/) and [Deno](https://deno.com/) can run standalone
-scripts, handling inline dependencies by default like how the Python manager
-[`uv` can handle Python dependencies](https://docs.astral.sh/uv/guides/scripts/#declaring-script-dependencies)--no
-need for virtual environments and dependency hell. Unlike Python scripts, Bun
-and Deno scripts also benefit from years of JavaScript runtime optimization.
-Most remarkably, Bun and Deno don't even require that the runtimes themselves
-are installed. Both runtimes can compile scripts
-[into portable standalone executables](https://bun.com/docs/bundler/executables)
-for most popular OS/CPU architecture targets, with ease of cross-compilation to
-rival Go or Zig.
+GenoType was designed with scripting in mind. As of 2026, the story for scripting in JavaScript and TypeScript is exceptionally good, a fact that is underappreciated in data science and bioinformatics. Runtimes like [Bun](https://bun.com/) and [Deno](https://deno.com/) can run standalone scripts, handling inline dependencies by default like how the Python manager [`uv` can handle Python dependencies](https://docs.astral.sh/uv/guides/scripts/#declaring-script-dependencies)--no need for virtual environments and dependency hell. Unlike Python scripts, Bun and Deno scripts also benefit from years of JavaScript runtime optimization. Most remarkably, Bun and Deno don't even require that the runtimes themselves are installed. Both runtimes can compile scripts [into portable standalone executables](https://bun.com/docs/bundler/executables) for most popular OS/CPU architecture targets, with ease of cross-compilation to rival Go or Zig.
 
 ### Overall
 
-Be it for the bioinformatics in the browser, portable scripting, or backend data
-crunching, GenoType's goal is to enable users to write intricate,
-high-throughput pipelines of genomic data transformations and run them anywhere.
-Providing a composable, type-safe DSL for building portable, dependency-free
-bioinformatic processing programs is what GenoType is all about.
+Be it for the bioinformatics in the browser, portable scripting, or backend data crunching, GenoType's goal is to enable users to write intricate, high-throughput pipelines of genomic data transformations and run them anywhere. Providing a composable, type-safe DSL for building portable, dependency-free bioinformatic processing programs is what GenoType is all about.
 
 ## Installation
 
 > [!WARNING]
-> GenoType is not published to npm yet. Installed-package support is still
-> being qualified.
+> GenoType is not published to npm yet. Installed-package support is still being qualified.
 
-The Linux x64 GNU npm addon requires an AVX2-capable CPU. It does not
-automatically select another backend on older Linux x64 CPUs.
+The Linux x64 GNU npm addon requires an AVX2-capable CPU. It does not automatically select another backend on older Linux x64 CPUs.
 
 ## Development
 
-Install [mise](https://mise.jdx.dev/), rustup, and a native compiler toolchain
-(Xcode Command Line Tools on macOS or a C/C++ compiler and linker on Linux).
-From a clean checkout:
+Install [mise](https://mise.jdx.dev/), rustup, and a native compiler toolchain (Xcode Command Line Tools on macOS or a C/C++ compiler and linker on Linux). From a clean checkout:
 
 ```bash
 mise trust
@@ -99,25 +61,17 @@ mise run bootstrap
 mise run validate-full
 ```
 
-Run `mise tasks` to list the shared local and CI commands. After building,
-`mise run docs` generates TypeDoc and `mise run build-publish-artifacts`
-stages npm artifacts without publishing them.
+Run `mise tasks` to list the shared local and CI commands. After building, `mise run docs` generates TypeDoc and `mise run build-publish-artifacts` stages npm artifacts without publishing them.
 
-Builds and typechecks use TypeScript 7. TypeDoc and type-coverage still use the TypeScript 6
-compiler API, so their copy is scoped to `tools/typescript-legacy`. For Effect diagnostics
-without patching the installed compiler, run
-`mise exec -- pnpm -C packages/core exec effect-tsgo tsc --noEmit -p tsconfig.test.json`.
+Builds and typechecks use TypeScript 7. TypeDoc and type-coverage still use the TypeScript 6 compiler API, so their copy is scoped to `tools/typescript-legacy`. For Effect diagnostics without patching the installed compiler, run `mise exec -- pnpm -C packages/core exec effect-tsgo tsc --noEmit -p tsconfig.test.json`.
 
 ## Real-World Examples
 
-For runnable scripts, see [`examples/`](examples/). Those examples are kept as
-standalone Node.js programs with small synthetic fixtures so they can double as both
-documentation and smoke tests for real workflows.
+For runnable scripts, see [`examples/`](examples/). Those examples are kept as standalone Node.js programs with small synthetic fixtures so they can double as both documentation and smoke tests for real workflows.
 
 ### Quality Control Pipeline
 
-**Problem**: You've received Illumina sequencing data from a collaborator. As
-always, it needs quality control before analysis.
+**Problem**: You've received Illumina sequencing data from a collaborator. As always, it needs quality control before analysis.
 
 ```typescript
 import { seqops, FastqParser } from "@genotype/core";
@@ -163,8 +117,7 @@ QC Report:
 
 ### Amplicon Extraction for Targeted Sequencing
 
-**Problem**: You need to extract specific amplicon regions from sequencing data
-using PCR primers, with support for long reads and biological validation.
+**Problem**: You need to extract specific amplicon regions from sequencing data using PCR primers, with support for long reads and biological validation.
 
 ```typescript
 import { FastqParser, primer, seqops } from "@genotype/core";
@@ -209,8 +162,7 @@ console.log(`Found ${covidResults.numSequences} COVID amplicons`);
 
 ### CRISPR Guide RNA Design
 
-**Problem**: You need to design guide RNAs for CRISPR, filtering for optimal GC
-content and checking for off-target sites.
+**Problem**: You need to design guide RNAs for CRISPR, filtering for optimal GC content and checking for off-target sites.
 
 ```typescript
 const potentialGuides = await seqops(sequences)
@@ -255,8 +207,7 @@ console.log(`Found ${potentialGuides.length} suitable guide RNAs`);
 
 ### Differential Expression Sample Prep
 
-**Problem**: RNA-seq data needs preprocessing before differential expression
-analysis.
+**Problem**: RNA-seq data needs preprocessing before differential expression analysis.
 
 ```typescript
 const processedReads = await seqops(rnaseqReads)

@@ -28,9 +28,9 @@ import { seqops } from "@genotype/core";
 
 const results = await seqops(genomeSequences)
   .grep({ pattern: /^chr\d+/, target: "id" }) // Find chromosome sequences
-  .filter({ minLength: 100, maxGC: 60 }) // Quality filtering
+  .filter({ minLength: 100, maxGC: 60 }) // Filter by length and GC content
   .sample({ n: 1000, strategy: "reservoir" }) // Statistical sampling
-  .sort({ by: "length", order: "desc" }) // Compression-optimized sorting
+  .sort({ by: "length", order: "desc" }) // Sort longest first
   .rmdup({ by: "sequence", caseSensitive: false }) // Remove duplicates
   .writeFasta("analyzed_genome.fasta");
 ```
@@ -114,7 +114,7 @@ without patching the installed compiler, run
 ## Real-World Examples
 
 For runnable scripts, see [`examples/`](examples/). Those examples are kept as
-standalone Bun programs with small synthetic fixtures so they can double as both
+standalone Node.js programs with small synthetic fixtures so they can double as both
 documentation and smoke tests for real workflows.
 
 ### Quality Control Pipeline
@@ -148,7 +148,7 @@ const qcStats = await seqops(reads)
   })
   // Step 3: Contamination screening
   .filter({
-    pattern: /^[ACGTN]+$/, // Valid bases only
+    pattern: /^[ACGTN]+$/, // Match this pattern against the ID or sequence
     hasAmbiguous: false, // No ambiguous bases
   })
   // Step 4: Calculate statistics
@@ -179,7 +179,7 @@ const reversePrimer = primer.literal("GTCTCGTGGGCTCGGAGATGTGTATAAGAGACAG"); // N
 // Simple amplicon extraction (90% use case)
 const basicAmplicons = await seqops(reads)
   .amplicon(forwardPrimer, reversePrimer) // Extract between primers
-  .filter({ minLength: 100, maxLength: 500 }) // Quality filtering
+  .filter({ minLength: 100, maxLength: 500 }) // Keep amplicons in the target length range
   .writeFasta("extracted_amplicons.fasta");
 
 // Advanced workflow with performance optimization for long reads
@@ -187,7 +187,7 @@ const optimizedAmplicons = await seqops(nanoporeReads)
   .quality({ minScore: 10 }) // Nanopore quality threshold
   .amplicon(forwardPrimer, reversePrimer, {
     maxMismatches: 2, // Allow sequencing errors
-    searchWindow: { forward: 200, reverse: 200 }, // 🔥 100x+ speedup for long reads
+    searchWindow: { forward: 200, reverse: 200 }, // Limit the primer search to the ends of each read
     flanking: false, // Inner region only (exclude primers)
     outputMismatches: true, // Include debugging info
   })
@@ -247,7 +247,7 @@ const potentialGuides = await seqops(sequences)
   .filter({
     custom: async (guide) => {
       const offTargets = await searchGenome(guide.sequence, { maxMismatches: 3 });
-      return offTargets.length === 1; // Only one perfect match
+      return offTargets.length === 1; // Only one hit within the mismatch threshold
     },
   })
 

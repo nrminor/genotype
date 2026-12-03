@@ -1,59 +1,73 @@
 /**
  * Paired-end FASTQ synchronization, interleaving, and overlap-aware merging.
  *
- * Run from the repository root after the native module has been built:
- *
- *   bun run build:native:dev
- *   bun examples/paired-fastq-workflow.ts
+ * See examples/README.md for how to run this example.
  *
  * This example shows both halves of the paired-end story: a parser that validates
  * R1/R2 synchronization while streaming both files, and SeqOps pair operations
  * that can interleave reads or merge overlapping pairs into consensus reads.
  */
 
-import { SeqOps } from "@genotype/core";
+import { FastqParser, SeqOps, seqops } from "@genotype/core";
 import { PairedFastqParser } from "@genotype/core/formats/fastq";
-import type { FastqSequence } from "@genotype/core/types";
 
 const r1Path = "examples/data/reads_R1.fastq";
 const r2Path = "examples/data/reads_R2.fastq";
 
 const parser = new PairedFastqParser({ checkPairSync: true, qualityEncoding: "phred33" });
-const r1Reads: FastqSequence[] = [];
-const r2Reads: FastqSequence[] = [];
-
 // PairedFastqParser streams R1 and R2 together. With checkPairSync enabled, it
 // validates that each read pair has matching IDs before yielding the pair.
-for await (const pair of parser.parseFiles(r1Path, r2Path)) {
-  r1Reads.push(pair.r1);
-  r2Reads.push(pair.r2);
-  console.log(`verified pair ${pair.pairId}: ${pair.r1.length} + ${pair.r2.length} bp`);
-}
+// Materialize this small fixture so both examples can use the same pairs.
+const pairs = await Array.fromAsync(parser.parseFiles(r1Path, r2Path));
+const r1Reads = pairs.map(({ r1 }) => r1);
+const r2Reads = pairs.map(({ r2 }) => r2);
+console.log(
+  "Verified pairs:",
+  pairs.map(({ pairId }) => pairId)
+);
 
 // Interleaving is useful for tools that expect R1/R2/R1/R2 ordering in a single
 // FASTQ stream while still keeping each read as its own FASTQ record.
-const interleavedReads = await SeqOps.from(r1Reads).interleavePairs(SeqOps.from(r2Reads)).collect();
+// We already have arrays, so use SeqOps.from() rather than seqops(), which
+// takes an async stream.
+const reverseReads = SeqOps.from(r2Reads);
+const interleavedReads = await SeqOps.from(r1Reads).interleavePairs(reverseReads).collect();
 const interleavedIds = interleavedReads.map((read) => read.id);
 
 console.log(`interleaved order: ${interleavedIds.join(" -> ")}`);
 
-const firstForwardRead = r1Reads[0];
-const firstReverseRead = r2Reads[0];
-
-if (firstForwardRead === undefined || firstReverseRead === undefined) {
-  throw new Error("Expected at least one paired read in the example fixtures");
-}
+// Already have interleaved reads? Merge directly without splitting R1 and R2.
+// Take two reads to preview the first complete pair.
+const mergedInterleaved = await SeqOps.from(interleavedReads)
+  .take(2)
+  .mergePairs({ minOverlap: 10, onNoOverlap: "skip" })
+  .collect();
+console.log(
+  "Merged from interleaved input:",
+  mergedInterleaved.map(({ id }) => id)
+);
 
 // Merging is different from interleaving: overlapping mates are collapsed into a
-// consensus read when their overlap passes the merge criteria.
-const merged = await SeqOps.from([firstForwardRead])
-  .mergePairs(SeqOps.from([firstReverseRead]), {
+// consensus read when their overlap passes the merge criteria. Try the first pair.
+const firstForward = r1Reads.slice(0, 1);
+const firstReverse = r2Reads.slice(0, 1);
+const reverseMate = SeqOps.from(firstReverse);
+const merged = await SeqOps.from(firstForward)
+  .mergePairs(reverseMate, {
     minOverlap: 10,
     onNoOverlap: "keep",
   })
   .collect();
 
-console.log("merge output:");
-for (const read of merged) {
-  console.log(`  ${read.id}\t${read.length} bp`);
-}
+console.table(merged.map(({ id, length }) => ({ id, length })));
+
+// When mates arrive out of order in one stream, match them by ID. The buffer
+// is deliberately bounded; missing mates are errors rather than silent drops.
+const fastq = new FastqParser({ qualityEncoding: "phred33" });
+const scrambled = fastq.parseString(
+  "@a/2\nTT\n+\nII\n@b/1\nCC\n+\nII\n@a/1\nAA\n+\nII\n@b/2\nGG\n+\nII\n"
+);
+
+await seqops(scrambled)
+  .interleavePairs({ onUnpaired: "error", maxBufferSize: 10 })
+  .writeFastq("examples/output/repaired-pairs.fastq");

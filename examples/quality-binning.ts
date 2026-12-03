@@ -1,9 +1,7 @@
 /**
  * Quality score binning for compression-friendly FASTQ workflows.
  *
- * Run from the repository root:
- *
- *   bun examples/quality-binning.ts
+ * See examples/README.md for how to run this example.
  *
  * Quality binning collapses many raw Phred values into a smaller number of
  * representative scores. That is a common lossy preprocessing step for reducing
@@ -12,55 +10,34 @@
  * kernels used by the backend when available.
  */
 
-import { FastqParser, SeqOps } from "@genotype/core";
-import { calculateCompressionRatio } from "@genotype/core/operations/core/quality";
-import type { FastqSequence } from "@genotype/core/types";
+import { FastqParser, FastqWriter, seqops } from "@genotype/core";
 
 const readsPath = "examples/data/reads.fastq";
 const parser = new FastqParser({ qualityEncoding: "phred33" });
-const original: FastqSequence[] = [];
+// Use a platform preset when you want the library's predefined boundaries.
+const readsForPreset = parser.parseFile(readsPath);
+const illumina = await seqops(readsForPreset).quality({ bins: 3, preset: "illumina" }).collect();
 
-for await (const read of parser.parseFile(readsPath)) {
-  original.push(read);
-}
-
-// Binning is expressed as a SeqOps quality operation. Here the Illumina 3-bin
-// preset collapses many possible Phred characters into low / medium / high bins.
-const binnedReads = await SeqOps.from(original)
-  // The type of QualityOptions prevents mixing a platform preset with custom
-  // boundaries, and checks custom boundary tuple lengths for 2/3/5-bin schemes.
-  .quality({ bins: 3, preset: "illumina" })
+// Or set your own cutoff. Two bins take one boundary; five bins take four.
+const readsForCutoff = parser.parseFile(readsPath);
+const atQ20 = await seqops(readsForCutoff)
+  .quality({ bins: 2, boundaries: [20] })
   .collect();
 
-for (let readIndex = 0; readIndex < binnedReads.length; readIndex++) {
-  const originalRead = original[readIndex];
-  const binnedRead = binnedReads[readIndex];
+// Combine length filtering and custom binning when preparing reads for storage.
+const binnedGzipPath = "examples/output/binned.fastq.gz";
+const readsForExport = parser.parseFile(readsPath);
+const binned = seqops(readsForExport)
+  .filter({ minLength: 10 })
+  .quality({ bins: 5, boundaries: [10, 20, 30, 35] });
+const gzip = new FastqWriter({ compress: true });
+await gzip.writeFile(binnedGzipPath, binned);
 
-  if (originalRead === undefined || binnedRead === undefined) {
-    continue;
-  }
-
-  const originalQuality = originalRead.quality.toString();
-  const binnedQuality = binnedRead.quality.toString();
-  const originalQualityAlphabetSize = countUniqueCharacters(originalQuality);
-  const binnedQualityAlphabetSize = countUniqueCharacters(binnedQuality);
-  const compressionPotential = calculateCompressionRatio(originalQuality, binnedQuality);
-
-  console.log(binnedRead.id);
-  console.log(`  quality before: ${originalQuality}`);
-  console.log(`  quality after:  ${binnedQuality}`);
-  console.log(
-    `  unique quality chars: ${originalQualityAlphabetSize} -> ${binnedQualityAlphabetSize}`
-  );
-  console.log(`  compression potential: ${compressionPotential.toFixed(2)}x`);
-}
-
-function countUniqueCharacters(text: string): number {
-  const uniqueCharacters = new Set<string>();
-
-  for (const character of text) {
-    uniqueCharacters.add(character);
-  }
-
-  return uniqueCharacters.size;
-}
+console.log(
+  "Illumina preset:",
+  illumina.map((read) => read.quality.toString())
+);
+console.log(
+  "Custom Q20 boundary:",
+  atQ20.map((read) => read.quality.toString())
+);

@@ -1,9 +1,7 @@
 /**
  * FASTQ quality control with a small Illumina-like fixture.
  *
- * Run from the repository root:
- *
- *   bun examples/qc-fastq.ts
+ * See examples/README.md for how to run this example.
  *
  * This example parses FASTQ records, trims low-quality tails, rejects reads
  * with ambiguous bases, and reports a compact QC summary. Quality filtering and
@@ -11,35 +9,9 @@
  * kernels when a native or WASM backend is available.
  */
 
-import { FastqParser, seqops } from "@genotype/core";
-import type { AbstractSequence, FastqSequence } from "@genotype/core/types";
+import { calculateAverageQuality, FastqParser, seqops } from "@genotype/core";
 
 const readsPath = "examples/data/reads.fastq";
-
-function phred33QualityScores(qualityString: string): number[] {
-  const scores: number[] = [];
-
-  for (const character of qualityString) {
-    const asciiCode = character.charCodeAt(0);
-    const phredScore = asciiCode - 33;
-    scores.push(phredScore);
-  }
-
-  return scores;
-}
-
-function meanQualityScore(read: FastqSequence): number {
-  const qualityString = read.quality.toString();
-  const qualityScores = phred33QualityScores(qualityString);
-  const totalQuality = qualityScores.reduce((sum, score) => sum + score, 0);
-
-  return totalQuality / qualityScores.length;
-}
-
-function hasAmbiguousBases(read: AbstractSequence): boolean {
-  const sequence = read.sequence.toString();
-  return sequence.includes("N");
-}
 
 const parser = new FastqParser({ qualityEncoding: "phred33" });
 const reads = parser.parseFile(readsPath);
@@ -50,13 +22,31 @@ const passingReads = await seqops(reads)
   // Trim low-quality sequence from read ends before length filtering.
   .quality({ trim: true, trimThreshold: 20, trimWindow: 4 })
   // Keep reads long enough for downstream mapping and reject ambiguous bases.
-  .filter({ minLength: 10, custom: (read) => !hasAmbiguousBases(read) })
+  .filter({ minLength: 10, hasAmbiguous: false })
   .collect();
 
-console.log(`Passing reads: ${passingReads.length}`);
-for (const read of passingReads as FastqSequence[]) {
-  const averageQuality = meanQualityScore(read);
-  const averageQualityLabel = averageQuality.toFixed(1);
+console.table(
+  passingReads.map(({ id, length, quality, qualityEncoding }) => ({
+    id,
+    length,
+    meanQ: calculateAverageQuality(quality, qualityEncoding).toFixed(1),
+  }))
+);
 
-  console.log(`${read.id}\t${read.length} bp\tmean Q${averageQualityLabel}`);
-}
+// For a QC report without changing the reads, set a mean-quality threshold
+// and summarize the records that pass instead of collecting them.
+const untrimmed = parser.parseFile(readsPath);
+const report = await seqops(untrimmed)
+  .quality({ minScore: 30 })
+  .filter({ minLength: 10 })
+  .stats({ detailed: true });
+
+console.log(`Untrimmed reads passing QC: ${report.numSequences}`);
+
+// The same mean Phred score can hide very different error probabilities.
+// Compare Q0/Q40 with Q20/Q20; both average Q20.
+const uneven = parser.parseString("@uneven\nAC\n+\n!I\n");
+const even = parser.parseString("@even\nAC\n+\n55\n");
+const unevenStats = await seqops(uneven).stats({ includeQuality: true });
+const evenStats = await seqops(even).stats({ includeQuality: true });
+console.log("Mean error rates:", [unevenStats.meanErrorRate, evenStats.meanErrorRate]);

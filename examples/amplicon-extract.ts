@@ -1,9 +1,7 @@
 /**
  * Primer-pair amplicon extraction from FASTA records.
  *
- * Run from the repository root:
- *
- *   bun examples/amplicon-extract.ts
+ * See examples/README.md for how to run this example.
  *
  * This example searches synthetic templates for a forward primer and the
  * reverse-complement binding site of a reverse primer. It shows both the simple
@@ -28,19 +26,20 @@ const parser = new FastaParser();
 
 // The simple form emits the inner amplified region: primers are used for
 // detection, but the returned sequence excludes the primers themselves.
-const innerAmplicons = await seqops(parser.parseFile(fastaPath))
+const templates = parser.parseFile(fastaPath);
+await seqops(templates)
   .filter((record) => record.id === "amplicon_template")
   .amplicon({
     forwardPrimer,
     reversePrimer: exactReversePrimer,
     maxMismatches: 0,
   })
-  .collect();
+  .writeFasta("examples/output/inner-amplicons.fasta");
 
-// The object form exposes the richer amplicon API. This version keeps primer
-// flanks in the output, reports mismatch counts, records canonical primer
-// orientation, and limits primer search to the ends of each template.
-const annotatedAmplicons = await seqops(parser.parseFile(fastaPath))
+// Keep primer flanks, report mismatches and orientation, and limit the
+// search to the ends of each template.
+const longReadTemplates = parser.parseFile(fastaPath);
+await seqops(longReadTemplates)
   .filter((record) => record.id === "amplicon_template")
   .amplicon({
     forwardPrimer,
@@ -51,21 +50,4 @@ const annotatedAmplicons = await seqops(parser.parseFile(fastaPath))
     outputMismatches: true,
     searchWindow: { forward: 40, reverse: 40 },
   })
-  .collect();
-
-console.log("Inner amplicons:");
-for (const amplicon of innerAmplicons) {
-  printFastaRecord(amplicon.id, amplicon.description, amplicon.sequence.toString());
-}
-
-console.log("\nAnnotated amplicons:");
-for (const amplicon of annotatedAmplicons) {
-  printFastaRecord(amplicon.id, amplicon.description, amplicon.sequence.toString());
-}
-
-function printFastaRecord(id: string, description: string | undefined, sequence: string): void {
-  const header = description === undefined ? id : `${id} ${description}`;
-
-  console.log(`>${header}`);
-  console.log(sequence);
-}
+  .writeFasta("examples/output/annotated-amplicons.fasta");

@@ -1,9 +1,7 @@
 /**
  * Introducing SeqOps, GenoType's fluent sequence pipeline.
  *
- * Run from the repository root:
- *
- *   bun examples/seqops-pipeline.ts
+ * See examples/README.md for how to run this example.
  *
  * SeqOps is the class behind GenoType's core DSL. It wraps any sequence stream
  * and lets you describe a pipeline as a chain of biological operations: clean,
@@ -19,7 +17,8 @@ import { FastaParser, seqops } from "@genotype/core";
 const fastaPath = "examples/data/reference.fasta";
 const parser = new FastaParser();
 
-const selected = await seqops(parser.parseFile(fastaPath))
+const records = parser.parseFile(fastaPath);
+const selected = await seqops(records)
   // `seqops()` turns any sequence stream into a fluent, typed pipeline.
   .clean({ trimWhitespace: true, removeGaps: true })
   // Keep chromosome-like records while dropping the amplicon control template.
@@ -30,8 +29,26 @@ const selected = await seqops(parser.parseFile(fastaPath))
   // `collect()` is where the lazy pipeline is finally materialized into an array.
   .collect();
 
-for (const record of selected) {
-  const sequencePreview = record.sequence.toString().slice(0, 12);
+console.table(
+  selected.map(({ id, length, sequence }) => ({
+    id,
+    length,
+    preview: sequence.toString().slice(0, 12),
+  }))
+);
 
-  console.log(`${record.id}\t${record.length} bp\t${sequencePreview}...`);
-}
+// Or keep the output streaming: choose an exact deduplication policy and write
+// directly to FASTA instead of collecting the records.
+const exportRecords = parser.parseString(">original\na-cgt\n>duplicate\nACGT\n>other\nTTAA\n");
+await seqops(exportRecords)
+  .clean({ trimWhitespace: true, removeGaps: true })
+  .transform({ upperCase: true })
+  .rmdup({ by: "sequence", caseSensitive: false, exact: true })
+  .writeFasta("examples/output/cleaned.fasta");
+
+// For reproducible work files, sample across the input rather than always
+// taking the first records. Split the selected records into one-record files.
+const reference = parser.parseFile(fastaPath);
+await seqops(reference)
+  .sample({ n: 2, strategy: "reservoir", seed: 42 })
+  .splitBySize(1, "examples/output/sample");

@@ -1,9 +1,7 @@
 /**
  * Type-safe GTF parsing and biological feature queries.
  *
- * Run from the repository root:
- *
- *   bun examples/query-gtf.ts
+ * See examples/README.md for how to run this example.
  *
  * This example parses a small GENCODE-like annotation and queries it by feature
  * type, chromosome, genomic region, and normalized gene biotype. The query
@@ -12,19 +10,22 @@
  */
 
 import { readFile } from "node:fs/promises";
-import { GtfParser, queryGtf } from "@genotype/core/formats/gtf";
+import { FastaParser, seqops } from "@genotype/core";
+import { GtfParser, GtfQueryBuilder, queryGtf } from "@genotype/core/formats/gtf";
 
 const gtfPath = "examples/data/annotations.gtf";
 const gtfText = await readFile(gtfPath, "utf8");
 
 const parser = new GtfParser({ normalizeAttributes: true, detectDatabaseVariant: true });
 
-const proteinCodingGenes = await queryGtf(parser)
-  .from(gtfText)
+// Start with parsed features when the annotation is already on disk.
+const features = parser.parseFile(gtfPath);
+const proteinCodingGenes = await new GtfQueryBuilder(features)
   .filterByFeature("gene")
   .filterByGeneType("protein_coding")
   .collect();
 
+// Or query existing text. Region matching keeps features fully inside the span.
 const chr1ExonsInRegion = await queryGtf(parser)
   .from(gtfText)
   .filterByChromosome("chr1")
@@ -32,19 +33,26 @@ const chr1ExonsInRegion = await queryGtf(parser)
   .filterByFeature("exon")
   .collect();
 
-console.log(`Protein-coding genes: ${proteinCodingGenes.length}`);
-for (const gene of proteinCodingGenes) {
-  const geneLabel = gene.attributes.gene_name ?? gene.attributes.gene_id;
-  const geneLocation = `${gene.seqname}:${gene.start}-${gene.end}`;
+// Use the selected annotations as coordinates for individual FASTA slices.
+const fasta = new FastaParser();
+const reference = fasta.parseFile("examples/data/reference.fasta");
+await seqops(reference)
+  .subseq({ gtfFeatures: chr1ExonsInRegion, featureType: "exon", includeCoordinates: true })
+  .writeFasta("examples/output/chr1-exons.fasta");
 
-  console.log(`  ${geneLabel}: ${geneLocation}`);
-}
+console.log(`Protein-coding genes: ${proteinCodingGenes.length}`);
+console.table(
+  proteinCodingGenes.map(({ attributes, seqname, start, end }) => ({
+    gene: attributes.gene_name ?? attributes.gene_id,
+    region: `${seqname}:${start}-${end}`,
+  }))
+);
 
 console.log(`chr1 exons in chr1:1-64: ${chr1ExonsInRegion.length}`);
-for (const exon of chr1ExonsInRegion) {
-  const transcriptId = exon.attributes.transcript_id;
-  const exonNumber = exon.attributes.exon_number;
-  const exonLocation = `${exon.start}-${exon.end}`;
-
-  console.log(`  ${transcriptId} exon ${exonNumber}: ${exonLocation}`);
-}
+console.table(
+  chr1ExonsInRegion.map(({ attributes, start, end }) => ({
+    transcript: attributes.transcript_id,
+    exon: attributes.exon_number,
+    region: `${start}-${end}`,
+  }))
+);

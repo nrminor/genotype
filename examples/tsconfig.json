@@ -20,7 +20,7 @@
     "noUncheckedIndexedAccess": true,
     "noImplicitOverride": true,
     "skipLibCheck": true,
-    "lib": ["ES2022", "DOM"],
+    "lib": ["ESNext", "DOM"],
     "paths": {
       "@genotype/core": ["./../packages/core/src/index.ts"],
       "@genotype/core/seqops": ["./../packages/core/src/operations/index.ts"],

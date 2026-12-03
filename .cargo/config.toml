@@ -1,4 +1,8 @@
-[target.'cfg(target_arch = "x86_64")']
+[target.'cfg(all(target_arch = "x86_64", target_os = "linux"))']
+# Keep Linux builds compatible across AVX2 hosts, including shared CI caches.
+rustflags = ["-C", "target-feature=+avx2"]
+
+[target.'cfg(all(target_arch = "x86_64", not(target_os = "linux")))']
 rustflags = ["-C", "target-cpu=native"]
 
 [target.wasm32-unknown-unknown]

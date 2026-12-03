@@ -999,7 +999,7 @@ export class SubseqExtractor {
     }
 
     // Concatenate all sequences
-    const concatenatedSeq = sequences.map((s) => s.sequence).join("");
+    const concatenatedSeq = GenotypeString.fromString(sequences.map((s) => s.sequence).join(""));
 
     // Use the first sequence as the template
     const [first] = sequences;
@@ -1008,7 +1008,7 @@ export class SubseqExtractor {
     }
 
     // For quality scores (FASTQ), concatenate them too
-    let concatenatedQuality: string | undefined;
+    let concatenatedQuality: GenotypeString | undefined;
     if (this.isQualityScoreBearing(first)) {
       const qualities = sequences.map((s) => {
         if (this.isQualityScoreBearing(s)) {
@@ -1016,7 +1016,7 @@ export class SubseqExtractor {
         }
         return "";
       });
-      concatenatedQuality = qualities.join("");
+      concatenatedQuality = GenotypeString.fromString(qualities.join(""));
     }
     const result = {
       ...first,

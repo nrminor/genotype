@@ -14,7 +14,8 @@
  */
 
 import { describe, expect, test } from "vitest";
-import { createFastaRecord } from "@genotype/core/constructors";
+import { createFastaRecord, createFastqRecord } from "@genotype/core/constructors";
+import { SeqOps } from "@genotype/core";
 import { SubseqExtractor } from "@genotype/core/operations/subseq";
 import type { AbstractSequence } from "@genotype/core/types";
 import "../matchers";
@@ -370,6 +371,34 @@ describe("SubseqExtractor", () => {
   });
 
   describe("concatenation", () => {
+    test("passes concatenated regions directly to translation", async () => {
+      const records = [createFastaRecord({ id: "toy", sequence: "ATGGGAAAATAA" })];
+      const translated = await SeqOps.from(records)
+        .subseq({ regions: ["1:6", "10:12"], concatenate: true })
+        .translate({ trimAtFirstStop: true })
+        .collect();
+
+      expect(translated.map((record) => record.sequence.toString())).toEqual(["MG"]);
+    });
+
+    test("retains byte access for FASTQ sequence and quality", async () => {
+      const records = [
+        createFastqRecord({
+          id: "toy",
+          sequence: "ACGT",
+          quality: "!I5H",
+          qualityEncoding: "phred33",
+        }),
+      ];
+      const [joined] = await SeqOps.from(records)
+        .subseq({ regions: ["1:2", "4:4"], concatenate: true })
+        .collect();
+
+      expect(joined?.sequence.toBytes()).toEqual(new TextEncoder().encode("ACT"));
+      expect(joined?.quality.toBytes()).toEqual(new TextEncoder().encode("!IH"));
+      expect(joined?.length).toBe(3);
+    });
+
     test("concatenates multiple regions", async () => {
       const sequences = [createSequence("seq1", "ATCGATCGATCGATCG")];
       const extractor = new SubseqExtractor();

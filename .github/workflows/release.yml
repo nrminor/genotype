@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       candidate_run_id:
-        description: Successful main-branch npm candidate Actions run ID
+        description: Successful manually dispatched npm candidate run ID on main
         required: true
         type: string
       tag:
@@ -44,13 +44,18 @@ jobs:
             .workflow_id == $workflow_id and
             .path == ".github/workflows/npm-candidates.yml" and
             .repository.full_name == $repo and .head_repository.full_name == $repo and
-            .event == "push" and .head_branch == "main" and
+            .event == "workflow_dispatch" and .head_branch == "main" and
             .status == "completed" and .conclusion == "success" and
             .head_sha == $sha
           ' run.json > /dev/null
           gh api --method GET "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs" \
-            -f head_sha="$GITHUB_SHA" -f branch=main -f event=push -f status=success |
-            jq -e --arg sha "$GITHUB_SHA" 'any(.workflow_runs[]; .head_sha == $sha and .conclusion == "success")' > /dev/null
+            -f head_sha="$GITHUB_SHA" -f branch=main -f event=workflow_dispatch -f status=success |
+            jq -e --arg sha "$GITHUB_SHA" '
+              any(.workflow_runs[];
+                .head_sha == $sha and .head_branch == "main" and
+                .event == "workflow_dispatch" and .status == "completed" and .conclusion == "success"
+              )
+            ' > /dev/null
           echo "sha=$GITHUB_SHA" >> "$GITHUB_OUTPUT"
 
       - name: Download the verified candidate

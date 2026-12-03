@@ -1,7 +1,7 @@
 # GenoType
 
 [![CI](https://github.com/nrminor/genotype/actions/workflows/ci.yml/badge.svg)](https://github.com/nrminor/genotype/actions/workflows/ci.yml)
-[![Build Native](https://github.com/nrminor/genotype/actions/workflows/build.yml/badge.svg)](https://github.com/nrminor/genotype/actions/workflows/build.yml)
+[![Packed npm consumers](https://github.com/nrminor/genotype/actions/workflows/npm-candidates.yml/badge.svg)](https://github.com/nrminor/genotype/actions/workflows/npm-candidates.yml)
 [![Docs Build Status](https://github.com/nrminor/genotype/actions/workflows/docs.yml/badge.svg)](https://github.com/nrminor/genotype/actions/workflows/docs.yml)
 [![Docs Site](https://img.shields.io/badge/docs-TypeDoc-blue.svg)](https://nrminor.github.io/genotype/)
 [![TypeScript](https://img.shields.io/badge/TypeScript-tested%20with%207-blue.svg)](https://www.typescriptlang.org/)

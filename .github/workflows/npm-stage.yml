@@ -1,0 +1,152 @@
+name: Stage npm candidates
+
+on:
+  workflow_dispatch:
+    inputs:
+      candidate_run_id:
+        description: Successful manually dispatched npm candidate run ID on main
+        required: true
+        type: string
+      tag:
+        description: Stable version tag (for example v1.2.3)
+        required: true
+        type: string
+
+permissions:
+  actions: read
+  contents: read
+  id-token: write
+
+concurrency:
+  group: npm-stage
+  cancel-in-progress: false
+
+jobs:
+  stage:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    env:
+      GH_TOKEN: ${{ github.token }}
+      CANDIDATE_RUN_ID: ${{ inputs.candidate_run_id }}
+      RELEASE_TAG: ${{ inputs.tag }}
+    steps:
+      - name: Verify candidate run
+        id: candidate
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$CANDIDATE_RUN_ID" =~ ^[1-9][0-9]*$ ]]
+          [[ "$RELEASE_TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
+
+          gh api "repos/$GITHUB_REPOSITORY/actions/workflows/npm-candidates.yml" > workflow.json
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$CANDIDATE_RUN_ID" > run.json
+          workflow_id=$(jq -er '.id' workflow.json)
+          jq -e --arg repo "$GITHUB_REPOSITORY" --arg sha "$GITHUB_SHA" --argjson workflow_id "$workflow_id" '
+            .workflow_id == $workflow_id and
+            .path == ".github/workflows/npm-candidates.yml" and
+            .repository.full_name == $repo and .head_repository.full_name == $repo and
+            .event == "workflow_dispatch" and .head_branch == "main" and
+            .status == "completed" and .conclusion == "success" and
+            .head_sha == $sha
+          ' run.json > /dev/null
+          gh api --method GET "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs" \
+            -f head_sha="$GITHUB_SHA" -f branch=main -f event=workflow_dispatch -f status=success |
+            jq -e --arg sha "$GITHUB_SHA" '
+              any(.workflow_runs[];
+                .head_sha == $sha and .head_branch == "main" and
+                .event == "workflow_dispatch" and .status == "completed" and .conclusion == "success"
+              )
+            ' > /dev/null
+          echo "sha=$GITHUB_SHA" >> "$GITHUB_OUTPUT"
+
+      - name: Download the verified candidate
+        uses: actions/download-artifact@v4
+        with:
+          name: npm-candidate
+          path: candidate
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.candidate_run_id }}
+
+      - name: Verify checksums and package identities
+        shell: bash
+        run: |
+          set -euo pipefail
+          node <<'NODE'
+          const fs = require('node:fs');
+          const crypto = require('node:crypto');
+          const { execFileSync } = require('node:child_process');
+          const packages = ['core', 'tabular', 'parquet', 'engine-wasm', 'engine-linux-x64-gnu', 'engine-darwin-arm64'];
+          const expected = packages.map(name => `genotype-${name}.tgz`);
+          const files = fs.readdirSync('candidate').sort();
+          if (JSON.stringify(files) !== JSON.stringify([...expected, 'SHA256SUMS'].sort())) {
+            throw new Error('Candidate must contain exactly the six tarballs and SHA256SUMS');
+          }
+          const lines = fs.readFileSync('candidate/SHA256SUMS', 'utf8').trimEnd().split('\n');
+          if (lines.length !== expected.length) throw new Error('Unexpected checksum count');
+          const checksums = new Map();
+          for (const line of lines) {
+            const match = /^([a-f0-9]{64})  \.\/(genotype-[a-z0-9-]+\.tgz)$/.exec(line);
+            if (!match || checksums.has(match[2]) || !expected.includes(match[2])) throw new Error('Invalid checksum manifest');
+            checksums.set(match[2], match[1]);
+          }
+          for (const name of packages) {
+            const file = `genotype-${name}.tgz`;
+            const path = `candidate/${file}`;
+            const digest = crypto.createHash('sha256').update(fs.readFileSync(path)).digest('hex');
+            if (digest !== checksums.get(file)) throw new Error(`Checksum mismatch: ${file}`);
+            const metadata = JSON.parse(execFileSync('tar', ['-xOzf', path, 'package/package.json'], { encoding: 'utf8', maxBuffer: 1024 * 1024 }));
+            if (metadata.name !== `@genotype/${name}` || metadata.version !== process.env.RELEASE_TAG.slice(1)) {
+              throw new Error(`Package identity or version mismatch: ${file}`);
+            }
+          }
+          NODE
+
+      - name: Install compatible npm CLI
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24.12.0
+
+      - name: Pin npm CLI
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm install --global npm@11.15.0 --ignore-scripts --fetch-retries=0
+          test "$(npm --version)" = 11.15.0
+
+      - name: Stage verified archives in dependency order
+        id: stage
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p receipts
+          {
+            echo "## npm staging receipts"
+            echo "Candidate run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$CANDIDATE_RUN_ID"
+            echo "Revision: $GITHUB_SHA; version: $RELEASE_TAG"
+            echo "Receipts and diagnostics are retained as a workflow artifact. Check npm's stage queue before any retry; a failed request may have succeeded remotely."
+            echo "Provenance identifies this staging workflow and revision; it does not independently attest the earlier candidate build."
+          } >> "$GITHUB_STEP_SUMMARY"
+          for package in engine-wasm engine-linux-x64-gnu engine-darwin-arm64 core tabular parquet; do
+            echo "Staging @genotype/$package"
+            # Never retry a mutation automatically: a failed response may hide a successful stage.
+            if npm stage publish "candidate/genotype-$package.tgz" \
+              --registry=https://registry.npmjs.org/ --access=public --tag=latest \
+              --provenance --ignore-scripts --fetch-retries=0 --json \
+              > "receipts/$package.stdout.json" 2> "receipts/$package.stderr.log"; then
+              echo "- @genotype/$package: command succeeded; see receipt artifact." >> "$GITHUB_STEP_SUMMARY"
+              cat "receipts/$package.stdout.json"
+            else
+              status=$?
+              echo "- @genotype/$package: command failed (exit $status); remote state is uncertain. Later packages were not attempted." >> "$GITHUB_STEP_SUMMARY"
+              cat "receipts/$package.stderr.log" >&2
+              exit "$status"
+            fi
+          done
+
+      - name: Preserve staging receipts
+        if: always() && steps.stage.outcome != 'skipped'
+        uses: actions/upload-artifact@v4
+        with:
+          name: npm-stage-receipts-${{ github.run_id }}-${{ github.run_attempt }}
+          path: receipts/
+          if-no-files-found: warn

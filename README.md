@@ -43,10 +43,7 @@ GenoType was designed with scripting in mind. TypeScript is a good fit for the s
 
 Whether you're doing bioinformatics in the browser, writing a portable script, or processing data on a server, GenoType's goal is the same: let you compose high-throughput genomic workflows in a type-safe DSL without requiring a separate bioinformatics CLI.
 
-## Installation
-
-> [!WARNING]
-> GenoType is not published to npm yet. The commands below are for the first release.
+## Installing GenoType 0.1.0
 
 Start with the core package:
 

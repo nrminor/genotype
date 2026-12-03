@@ -9,9 +9,6 @@
 [![WebAssembly](https://img.shields.io/badge/WebAssembly-654FF0?logo=webassembly&logoColor=fff)](#)
 [![License](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 
-> [!CAUTION]
-> GenoType is coming together but is not ready for the bigtime yet. Recently, it's gone through a rapid period of growth, with new features including _much_ more SIMD, Rust-backed BAM parsing, a ground-up restructuring of I/O and backend integration with Effect v4, and browser support via WebAssembly. While the central sequence operations (`SeqOps`) API is comparatively stable, _breaking changes should be expected_ as the rule, not the exception--this is pre-alpha software.
-
 ## GenoType's Goal
 
 GenoType's goal is to fill a gap in the TypeScript ecosystem by providing a fully

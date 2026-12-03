@@ -29,19 +29,19 @@ GenoType brings familiar SeqKit-style operations into TypeScript and adds tools 
 
 ### Fast internals
 
-Where possible, GenoType delegates sequence operations to SIMD-accelerated kernels implemented in Rust. The same Rust engine compiles to native addons and WebAssembly, so those kernels can run on the server or in the browser. For FASTQ inputs larger than memory, the native sorter uses [Spillover](https://github.com/nrminor/spillover) to write sorted runs to disk and merge them.
+Where possible, GenoType delegates sequence operations to SIMD-accelerated code written in Rust. Rust compiles to both native addons and WebAssembly, so the same engine can run on the server or in the browser.
 
 ### Runtime-Agnostic Architecture
 
-GenoType uses [Effect](https://effect.website/) to manage I/O, native and WASM kernels, and interruption. The fluent sequence API stays the same while GenoType picks the backend for the host.
+GenoType uses [Effect](https://effect.website/) as its internal standard library for file I/O, engine management, and runtime control such as interruption. This architecture keeps GenoType runtime-agnostic: you write the same fluent pipeline while GenoType handles the platform-specific work.
 
 ### Portable Scripting
 
-GenoType is designed for scripts as well as applications. With Node.js 26, you can run a TypeScript workflow directly with `node workflow.ts` once its npm dependencies are installed. Start with a small script to inspect a FASTQ file; keep the same fluent API when the workflow grows into a larger pipeline. See the [runnable examples](examples/) for complete scripts.
+GenoType was designed with scripting in mind. TypeScript is a good fit for the small, reusable scripts that make up much of data science and bioinformatics. With Node.js 26, you can install your npm dependencies and run a TypeScript workflow directly with `node workflow.ts`, without a separate build step. See the [runnable examples](examples/) for complete scripts.
 
 ### Overall
 
-Whether you're exploring sequences in the browser, writing a script, or building a backend pipeline, GenoType gives you a composable, type-safe DSL without requiring a separate bioinformatics CLI.
+Whether you're doing bioinformatics in the browser, writing a portable script, or processing data on a server, GenoType's goal is the same: let you compose high-throughput genomic workflows in a type-safe DSL without requiring a separate bioinformatics CLI.
 
 ## Installation
 
@@ -70,8 +70,6 @@ Install the extensions you need, then import them to register their fluent metho
 | macOS arm64 and Linux x64 GNU | Native backend. Linux requires AVX2 and glibc 2.34 or newer.  |
 | Other Node targets            | WASM for supported core operations; Linux x64 musl is tested. |
 | Browser ESM                   | Core with WASM                                                |
-
-Spill-to-disk FASTQ sorting uses the native backend.
 
 ### Release status
 

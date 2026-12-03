@@ -5,7 +5,7 @@ import {
   genotypeStringInternal,
   CharSet,
   Bases,
-} from "@genotype/core/genotype-string";
+} from "@genotype-ts/core/genotype-string";
 
 describe("GenotypeString", () => {
   describe("factory methods", () => {

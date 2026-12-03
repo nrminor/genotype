@@ -11,8 +11,8 @@
  */
 
 import { type } from "arktype";
-import { ValidationError } from "@genotype/core/errors";
-import type { AbstractSequence } from "@genotype/core/types";
+import { ValidationError } from "@genotype-ts/core/errors";
+import type { AbstractSequence } from "@genotype-ts/core/types";
 
 /**
  * Options for renaming duplicate sequence IDs

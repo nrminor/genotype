@@ -7,12 +7,12 @@
 
 import { type } from "arktype";
 import { Effect, Stream } from "effect";
-import { FileError, ParseError } from "@genotype/core/errors";
-import { createStream, readToString, mapPlatformError } from "@genotype/core/io/file-reader";
-import { backendRuntime } from "@genotype/core/backend/service";
-import { readLines } from "@genotype/core/io/stream-utils";
-import { convertRecordToSequence } from "@genotype/core/constructors";
-import type { AbstractSequence } from "@genotype/core/types";
+import { FileError, ParseError } from "@genotype-ts/core/errors";
+import { createStream, readToString, mapPlatformError } from "@genotype-ts/core/io/file-reader";
+import { backendRuntime } from "@genotype-ts/core/backend/service";
+import { readLines } from "@genotype-ts/core/io/stream-utils";
+import { convertRecordToSequence } from "@genotype-ts/core/constructors";
+import type { AbstractSequence } from "@genotype-ts/core/types";
 import { deserializeJSON, deserializeJSONWrapped, jsonlToRows } from "./morphs";
 import type { JSONParseOptions } from "./types";
 

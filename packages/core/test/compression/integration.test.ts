@@ -6,8 +6,8 @@
  */
 
 import { describe, expect, test } from "vitest";
-import { CompressionDetector, createDecompressor } from "@genotype/core/compression";
-import { CompressionError } from "@genotype/core/errors";
+import { CompressionDetector, createDecompressor } from "@genotype-ts/core/compression";
+import { CompressionError } from "@genotype-ts/core/errors";
 
 // Mock compressed data for testing
 const mockGzipData = new Uint8Array([0x1f, 0x8b, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00]);

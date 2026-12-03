@@ -213,7 +213,7 @@ export class BackendService extends Context.Service<
       options: FastqSequenceSortOptions
     ): Effect.Effect<FastqSequenceSorterHandle, BackendError>;
   }
->()("@genotype/BackendService") {
+>()("@genotype-ts/BackendService") {
   static readonly NullLayer: Layer.Layer<BackendService> = Layer.succeed(
     BackendService,
     BackendService.of({

@@ -7,8 +7,8 @@
  */
 
 import { Effect } from "effect";
-import { writeBytes } from "@genotype/core/io/file-writer";
-import type { Fx2TabRow, ColumnId } from "@genotype/tabular/fx2tab";
+import { writeBytes } from "@genotype-ts/core/io/file-writer";
+import type { Fx2TabRow, ColumnId } from "@genotype-ts/tabular/fx2tab";
 import { collectColumns, buildArrowTable, arrowTableToIPC } from "./arrow";
 import { initParquetWasm } from "./wasm-init";
 import { ParquetWriteError } from "./errors";

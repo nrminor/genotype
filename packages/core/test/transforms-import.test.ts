@@ -16,7 +16,7 @@ import {
   reverse,
   reverseComplement,
   SequenceTransforms,
-} from "@genotype/core/operations/core";
+} from "@genotype-ts/core/operations/core";
 
 test("Individual function imports work correctly", () => {
   const seq = "ATCG";

@@ -12,8 +12,8 @@
  */
 
 import { type } from "arktype";
-import { ValidationError } from "@genotype/core/errors";
-import type { AbstractSequence } from "@genotype/core/types";
+import { ValidationError } from "@genotype-ts/core/errors";
+import type { AbstractSequence } from "@genotype-ts/core/types";
 import type { DeduplicationStrategy } from "./core/sequence-deduplicator";
 import { ExactDeduplicator, SequenceDeduplicator } from "./core/sequence-deduplicator";
 import type { Processor, RmdupOptions } from "./types";

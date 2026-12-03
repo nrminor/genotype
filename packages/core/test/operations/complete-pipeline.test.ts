@@ -6,9 +6,9 @@
  */
 
 import { describe, expect, test } from "vitest";
-import { createFastaRecord } from "@genotype/core/constructors";
-import { seqops } from "@genotype/core/operations";
-import type { AbstractSequence } from "@genotype/core/types";
+import { createFastaRecord } from "@genotype-ts/core/constructors";
+import { seqops } from "@genotype-ts/core/operations";
+import type { AbstractSequence } from "@genotype-ts/core/types";
 
 /** Convert an array to an async iterable for seqops */
 async function* toAsync<T>(arr: T[]): AsyncGenerator<T> {

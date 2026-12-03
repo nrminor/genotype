@@ -19,9 +19,9 @@
 
 import { collectAsync } from "../utils/iterables";
 import { beforeEach, describe, expect, test } from "vitest";
-import { GenotypeError } from "@genotype/core/errors";
-import { GtfParser, GtfUtils, GtfWriter, type GtfFeature } from "@genotype/core/formats/gtf";
-import { GtfQueryBuilder } from "@genotype/core/formats/gtf/parser";
+import { GenotypeError } from "@genotype-ts/core/errors";
+import { GtfParser, GtfUtils, GtfWriter, type GtfFeature } from "@genotype-ts/core/formats/gtf";
+import { GtfQueryBuilder } from "@genotype-ts/core/formats/gtf/parser";
 
 describe("GTF Format - Current Implementation Behavior", () => {
   let parser: GtfParser;

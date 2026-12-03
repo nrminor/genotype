@@ -7,8 +7,8 @@
  */
 
 import { describe, expect, test } from "vitest";
-import { GenotypeString } from "@genotype/core/genotype-string";
-import { ValidationError } from "@genotype/core/errors";
+import { GenotypeString } from "@genotype-ts/core/genotype-string";
+import { ValidationError } from "@genotype-ts/core/errors";
 import {
   complement,
   reverseComplement,

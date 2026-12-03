@@ -3,10 +3,10 @@
  */
 
 import { type } from "arktype";
-import { createKmerRecord } from "@genotype/core/constructors";
-import { ValidationError } from "@genotype/core/errors";
-import { GenotypeString } from "@genotype/core/genotype-string";
-import type { AbstractSequence, KmerSequence } from "@genotype/core/types";
+import { createKmerRecord } from "@genotype-ts/core/constructors";
+import { ValidationError } from "@genotype-ts/core/errors";
+import { GenotypeString } from "@genotype-ts/core/genotype-string";
+import type { AbstractSequence, KmerSequence } from "@genotype-ts/core/types";
 import type { Processor, WindowOptions } from "./types";
 
 const WindowOptionsSchema = type({

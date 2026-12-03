@@ -6,9 +6,9 @@ import {
   createFastqRecord,
   type FastaRecordInput,
   type FastqRecordInput,
-} from "@genotype/core/constructors";
-import { replace } from "@genotype/core/operations/replace";
-import type { FastaSequence, FastqSequence } from "@genotype/core/types";
+} from "@genotype-ts/core/constructors";
+import { replace } from "@genotype-ts/core/operations/replace";
+import type { FastaSequence, FastqSequence } from "@genotype-ts/core/types";
 
 async function* fastaToAsync(items: FastaRecordInput[]): AsyncIterable<FastaSequence> {
   for (const item of items) {

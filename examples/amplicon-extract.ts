@@ -10,7 +10,7 @@
  * search for long reads.
  */
 
-import { FastaParser, primer, seqops } from "@genotype/core";
+import { FastaParser, primer, seqops } from "@genotype-ts/core";
 
 const fastaPath = "examples/data/reference.fasta";
 

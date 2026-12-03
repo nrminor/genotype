@@ -7,7 +7,7 @@
  * branded types and template literals.
  */
 
-import type { QualityEncoding } from "@genotype/core/types";
+import type { QualityEncoding } from "@genotype-ts/core/types";
 
 /**
  * Branded type for standard quality scores (Phred33/Phred64)

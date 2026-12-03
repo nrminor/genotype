@@ -10,20 +10,20 @@ export default defineConfig({
     alias: [
       { find: /^#host$/, replacement: `${root}packages/core/src/backend/host-node.ts` },
       {
-        find: /^@genotype\/engine-wasm$/,
+        find: /^@genotype-ts\/engine-wasm$/,
         replacement: `${root}crates/wasm-adapter/pkg/genotype_wasm.js`,
       },
       { find: /^effect$/, replacement: `${root}packages/core/node_modules/effect/dist/index.js` },
-      { find: /^@genotype\/core$/, replacement: `${root}packages/core/src/index.ts` },
+      { find: /^@genotype-ts\/core$/, replacement: `${root}packages/core/src/index.ts` },
       {
-        find: /^@genotype\/core\/seqops$/,
+        find: /^@genotype-ts\/core\/seqops$/,
         replacement: `${root}packages/core/src/operations/index.ts`,
       },
-      { find: /^@genotype\/core\/(.+)$/, replacement: `${root}packages/core/src/$1` },
-      { find: /^@genotype\/tabular$/, replacement: `${root}packages/tabular/src/index.ts` },
-      { find: /^@genotype\/tabular\/(.+)$/, replacement: `${root}packages/tabular/src/$1` },
-      { find: /^@genotype\/parquet$/, replacement: `${root}packages/parquet/src/index.ts` },
-      { find: /^@genotype\/parquet\/(.+)$/, replacement: `${root}packages/parquet/src/$1` },
+      { find: /^@genotype-ts\/core\/(.+)$/, replacement: `${root}packages/core/src/$1` },
+      { find: /^@genotype-ts\/tabular$/, replacement: `${root}packages/tabular/src/index.ts` },
+      { find: /^@genotype-ts\/tabular\/(.+)$/, replacement: `${root}packages/tabular/src/$1` },
+      { find: /^@genotype-ts\/parquet$/, replacement: `${root}packages/parquet/src/index.ts` },
+      { find: /^@genotype-ts\/parquet\/(.+)$/, replacement: `${root}packages/parquet/src/$1` },
     ],
   },
   ssr: {

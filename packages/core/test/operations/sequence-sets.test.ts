@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vitest";
 import "../matchers";
-import { createFastaRecord, type FastaRecordInput } from "@genotype/core/constructors";
+import { createFastaRecord, type FastaRecordInput } from "@genotype-ts/core/constructors";
 import {
   sequenceArrayToMap,
   sequenceContainment,
@@ -14,9 +14,9 @@ import {
   sequenceSymmetricDifference,
   sequenceUnion,
   sequenceUnique,
-} from "@genotype/core/operations/core/sequence-sets";
-import { SequenceSet } from "@genotype/core/operations/types";
-import type { AbstractSequence } from "@genotype/core/types";
+} from "@genotype-ts/core/operations/core/sequence-sets";
+import { SequenceSet } from "@genotype-ts/core/operations/types";
+import type { AbstractSequence } from "@genotype-ts/core/types";
 
 function toSequences(records: FastaRecordInput[]): AbstractSequence[] {
   return records.map((record) => createFastaRecord(record));

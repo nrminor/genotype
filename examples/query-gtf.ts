@@ -10,8 +10,8 @@
  */
 
 import { readFile } from "node:fs/promises";
-import { FastaParser, seqops } from "@genotype/core";
-import { GtfParser, GtfQueryBuilder, queryGtf } from "@genotype/core/formats/gtf";
+import { FastaParser, seqops } from "@genotype-ts/core";
+import { GtfParser, GtfQueryBuilder, queryGtf } from "@genotype-ts/core/formats/gtf";
 
 const gtfPath = "examples/data/annotations.gtf";
 const gtfText = await readFile(gtfPath, "utf8");

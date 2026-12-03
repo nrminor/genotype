@@ -22,8 +22,8 @@ const packageRoots = {
   parquet: join(projectRoot, "packages", "parquet"),
 };
 
-const engineBaseName = "@genotype/engine";
-const wasmEngineName = "@genotype/engine-wasm";
+const engineBaseName = "@genotype-ts/engine";
+const wasmEngineName = "@genotype-ts/engine-wasm";
 
 const nativeTargets = new Map([
   ["darwin-arm64", { os: ["darwin"], cpu: ["arm64"] }],
@@ -177,7 +177,10 @@ const assertNoForbiddenPackageNames = () => {
       if (text.includes("genotype-monorepo")) {
         throw new Error(`Forbidden generated package name found in ${path}`);
       }
-      if (text.includes("@genotype/wasm-pkg")) {
+      if (text.includes("@genotype/")) {
+        throw new Error(`Stale package scope found in ${path}`);
+      }
+      if (text.includes("@genotype-ts/wasm-pkg")) {
         throw new Error(`Stale wasm package alias found in ${path}`);
       }
     }

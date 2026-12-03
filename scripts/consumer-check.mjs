@@ -85,29 +85,29 @@ const requireTarball = (packageName) => {
 const nativeTarget = tarballsDir
   ? expectedTarget
   : (await import("../packages/core/dist/backend/node-native.js")).nativeTarget;
-const nativePackageName = nativeTarget && `@genotype/engine-${nativeTarget}`;
+const nativePackageName = nativeTarget && `@genotype-ts/engine-${nativeTarget}`;
 if (nativePackageName) requireTarball(nativePackageName);
 // Resolve optional packages from this candidate, not npm, even on the other matrix leg.
 const nativeOverrides = Object.fromEntries(
   readdirSync(artifactsDir)
-    .map((file) => /^genotype-engine-(?!wasm\.tgz$)([\w-]+)\.tgz$/.exec(file))
+    .map((file) => /^genotype-ts-engine-(?!wasm\.tgz$)([\w-]+)\.tgz$/.exec(file))
     .filter(Boolean)
-    .map(([file, target]) => [`@genotype/engine-${target}`, `file:${join(artifactsDir, file)}`])
+    .map(([file, target]) => [`@genotype-ts/engine-${target}`, `file:${join(artifactsDir, file)}`])
 );
 
 const writeConsumerPackageJson = (consumerDir) => {
   const packageJson = JSON.parse(readFileSync(join(consumerDir, "package.json"), "utf8"));
   packageJson.dependencies = {
     ...packageJson.dependencies,
-    "@genotype/core": `file:${requireTarball("@genotype/core")}`,
-    "@genotype/tabular": `file:${requireTarball("@genotype/tabular")}`,
-    "@genotype/parquet": `file:${requireTarball("@genotype/parquet")}`,
+    "@genotype-ts/core": `file:${requireTarball("@genotype-ts/core")}`,
+    "@genotype-ts/tabular": `file:${requireTarball("@genotype-ts/tabular")}`,
+    "@genotype-ts/parquet": `file:${requireTarball("@genotype-ts/parquet")}`,
   };
   const overrides = {
-    "@genotype/core": packageJson.dependencies["@genotype/core"],
-    "@genotype/tabular": packageJson.dependencies["@genotype/tabular"],
-    "@genotype/parquet": packageJson.dependencies["@genotype/parquet"],
-    "@genotype/engine-wasm": `file:${requireTarball("@genotype/engine-wasm")}`,
+    "@genotype-ts/core": packageJson.dependencies["@genotype-ts/core"],
+    "@genotype-ts/tabular": packageJson.dependencies["@genotype-ts/tabular"],
+    "@genotype-ts/parquet": packageJson.dependencies["@genotype-ts/parquet"],
+    "@genotype-ts/engine-wasm": `file:${requireTarball("@genotype-ts/engine-wasm")}`,
     ...nativeOverrides,
   };
   // JSON is valid YAML. Match the workspace policy for this optional accelerator.

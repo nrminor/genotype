@@ -1,16 +1,16 @@
 /**
  * Tests for SeqOps tabular extension methods.
  *
- * Verifies that importing @genotype/tabular augments SeqOps with
+ * Verifies that importing @genotype-ts/tabular augments SeqOps with
  * tabular write methods (toTabular, writeTSV, writeCSV, etc.)
  */
 
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { existsSync, mkdirSync, readFileSync, rmSync } from "fs";
 import "../../core/test/matchers";
-import { createFastaRecord } from "@genotype/core/constructors";
-import { seqops } from "@genotype/core/operations";
-import "@genotype/tabular";
+import { createFastaRecord } from "@genotype-ts/core/constructors";
+import { seqops } from "@genotype-ts/core/operations";
+import "@genotype-ts/tabular";
 
 const tempDir = "/tmp/genotype-seqops-ext-test";
 
@@ -35,7 +35,7 @@ async function* toAsync<T>(items: T[]): AsyncIterable<T> {
 }
 
 describe("SeqOps tabular extension methods", () => {
-  test("toTabular() is available after importing @genotype/tabular", async () => {
+  test("toTabular() is available after importing @genotype-ts/tabular", async () => {
     const ops = seqops(toAsync(testSequences()));
     const tabular = ops.toTabular({
       columns: ["id", "sequence", "length"] as const,

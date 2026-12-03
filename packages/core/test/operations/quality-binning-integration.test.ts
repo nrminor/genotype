@@ -11,9 +11,9 @@
 
 import { describe, expect, test } from "vitest";
 import "../matchers";
-import { createFastaRecord, createFastqRecord } from "@genotype/core/constructors";
-import { binQuality } from "@genotype/core/operations/quality";
-import type { AbstractSequence, FastqSequence } from "@genotype/core/types";
+import { createFastaRecord, createFastqRecord } from "@genotype-ts/core/constructors";
+import { binQuality } from "@genotype-ts/core/operations/quality";
+import type { AbstractSequence, FastqSequence } from "@genotype-ts/core/types";
 
 // Helper to create test FASTQ sequences
 function createFastqSequence(id: string, sequence: string, quality: string): FastqSequence {

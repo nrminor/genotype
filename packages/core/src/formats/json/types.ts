@@ -6,7 +6,7 @@
  */
 
 import { type } from "arktype";
-import type { ParserOptions } from "@genotype/core/types";
+import type { ParserOptions } from "@genotype-ts/core/types";
 
 /**
  * JSON format type

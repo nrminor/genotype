@@ -12,11 +12,11 @@
  */
 
 import { beforeAll, describe, expect, test } from "vitest";
-import { createFastaRecord } from "@genotype/core/constructors";
-import { ValidationError } from "@genotype/core/errors";
-import { GeneticCode } from "@genotype/core/operations/core/genetic-codes";
-import { TranslateProcessor } from "@genotype/core/operations/translate";
-import type { AbstractSequence } from "@genotype/core/types";
+import { createFastaRecord } from "@genotype-ts/core/constructors";
+import { ValidationError } from "@genotype-ts/core/errors";
+import { GeneticCode } from "@genotype-ts/core/operations/core/genetic-codes";
+import { TranslateProcessor } from "@genotype-ts/core/operations/translate";
+import type { AbstractSequence } from "@genotype-ts/core/types";
 import "../matchers";
 
 // Test data generator

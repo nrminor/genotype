@@ -5,8 +5,8 @@
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { existsSync, mkdirSync, readFileSync, rmSync } from "fs";
 import { join } from "path";
-import { readToStringPromise } from "@genotype/core/io/file-reader";
-import { writeBytes, writeString } from "@genotype/core/io/file-writer";
+import { readToStringPromise } from "@genotype-ts/core/io/file-reader";
+import { writeBytes, writeString } from "@genotype-ts/core/io/file-writer";
 
 // Test fixtures directory
 const FIXTURES_DIR = join(process.cwd(), "test", "io", "fixtures", "write-test");

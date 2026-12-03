@@ -1,7 +1,7 @@
-import { createFastaRecord, createFastqRecord } from "@genotype/core/constructors";
-import type { FastqBatch } from "@genotype/core/backend/types";
-import { GenotypeString, genotypeStringInternal } from "@genotype/core/genotype-string";
-import type { FastaSequence, FastqSequence, QualityEncoding } from "@genotype/core/types";
+import { createFastaRecord, createFastqRecord } from "@genotype-ts/core/constructors";
+import type { FastqBatch } from "@genotype-ts/core/backend/types";
+import { GenotypeString, genotypeStringInternal } from "@genotype-ts/core/genotype-string";
+import type { FastaSequence, FastqSequence, QualityEncoding } from "@genotype-ts/core/types";
 
 const utf8Encoder = new TextEncoder();
 const utf8Decoder = new TextDecoder("utf-8");

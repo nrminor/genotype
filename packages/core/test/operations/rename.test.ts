@@ -1,11 +1,11 @@
 import { collectAsync } from "../utils/iterables";
 import { describe, expect, test } from "vitest";
 import "../matchers";
-import { createFastaRecord, createFastqRecord } from "@genotype/core/constructors";
-import { ValidationError } from "@genotype/core/errors";
-import { seqops } from "@genotype/core/operations";
-import { rename } from "@genotype/core/operations/rename";
-import type { FastaSequence, FastqSequence } from "@genotype/core/types";
+import { createFastaRecord, createFastqRecord } from "@genotype-ts/core/constructors";
+import { ValidationError } from "@genotype-ts/core/errors";
+import { seqops } from "@genotype-ts/core/operations";
+import { rename } from "@genotype-ts/core/operations/rename";
+import type { FastaSequence, FastqSequence } from "@genotype-ts/core/types";
 
 async function* toAsyncIterable<T>(items: T[]): AsyncIterable<T> {
   for (const item of items) {

@@ -6,8 +6,8 @@
  * bioinformatics workflows.
  */
 
-import { CompressionError } from "@genotype/core/errors";
-import type { CompressionDetection, CompressionFormat } from "@genotype/core/types";
+import { CompressionError } from "@genotype-ts/core/errors";
+import type { CompressionDetection, CompressionFormat } from "@genotype-ts/core/types";
 
 /**
  * Magic byte signatures for compression formats commonly used in genomics

@@ -8,8 +8,8 @@
  * that can interleave reads or merge overlapping pairs into consensus reads.
  */
 
-import { FastqParser, SeqOps, seqops } from "@genotype/core";
-import { PairedFastqParser } from "@genotype/core/formats/fastq";
+import { FastqParser, SeqOps, seqops } from "@genotype-ts/core";
+import { PairedFastqParser } from "@genotype-ts/core/formats/fastq";
 
 const r1Path = "examples/data/reads_R1.fastq";
 const r2Path = "examples/data/reads_R2.fastq";

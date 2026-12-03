@@ -14,20 +14,25 @@
 
 import { type } from "arktype";
 import { Effect, Stream } from "effect";
-import { BedError, FileError, ValidationError } from "@genotype/core/errors";
-import { createStream, mapPlatformError } from "@genotype/core/io/file-reader";
-import { backendRuntime } from "@genotype/core/backend/service";
-import { readLines } from "@genotype/core/io/stream-utils";
+import { BedError, FileError, ValidationError } from "@genotype-ts/core/errors";
+import { createStream, mapPlatformError } from "@genotype-ts/core/io/file-reader";
+import { backendRuntime } from "@genotype-ts/core/backend/service";
+import { readLines } from "@genotype-ts/core/io/stream-utils";
 import {
   parseEndPosition,
   parseStartPosition,
   validateFinalCoordinates,
-} from "@genotype/core/operations/core/coordinates";
-import type { BedInterval, ParserOptions, Strand, ZeroBasedCoordinate } from "@genotype/core/types";
+} from "@genotype-ts/core/operations/core/coordinates";
+import type {
+  BedInterval,
+  ParserOptions,
+  Strand,
+  ZeroBasedCoordinate,
+} from "@genotype-ts/core/types";
 import {
   BedIntervalSchema,
   ZeroBasedCoordinate as ZeroBasedCoordinateValidator,
-} from "@genotype/core/types";
+} from "@genotype-ts/core/types";
 import { AbstractParser } from "./abstract-parser";
 
 /**

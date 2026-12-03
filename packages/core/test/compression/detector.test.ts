@@ -6,8 +6,8 @@
  */
 
 import { describe, expect, test } from "vitest";
-import { CompressionDetector } from "@genotype/core/compression/detector";
-import type { CompressionFormat } from "@genotype/core/types";
+import { CompressionDetector } from "@genotype-ts/core/compression/detector";
+import type { CompressionFormat } from "@genotype-ts/core/types";
 
 describe("CompressionDetector", () => {
   describe("fromExtension", () => {

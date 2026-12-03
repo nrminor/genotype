@@ -1,6 +1,6 @@
 import { describe, expect } from "vitest";
-import { createFastaRecord } from "@genotype/core/constructors";
-import { packSequences } from "@genotype/core/backend/batch";
+import { createFastaRecord } from "@genotype-ts/core/constructors";
+import { packSequences } from "@genotype-ts/core/backend/batch";
 import {
   ValidationMode,
   NUM_CLASSES,
@@ -16,10 +16,10 @@ import {
   CLASS_BDHV,
   CLASS_GAP,
   CLASS_OTHER,
-} from "@genotype/core/backend/kernel-types";
-import { gcContent, atContent } from "@genotype/core/operations/core/calculations";
-import { SequenceValidator } from "@genotype/core/operations/core/sequence-validation";
-import type { AbstractSequence } from "@genotype/core/types";
+} from "@genotype-ts/core/backend/kernel-types";
+import { gcContent, atContent } from "@genotype-ts/core/operations/core/calculations";
+import { SequenceValidator } from "@genotype-ts/core/operations/core/sequence-validation";
+import type { AbstractSequence } from "@genotype-ts/core/types";
 import { describeNative, requireNativeKernel, testNative } from "./harness";
 
 function makeSequences(...seqStrings: string[]): AbstractSequence[] {

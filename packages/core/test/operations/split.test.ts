@@ -8,11 +8,11 @@
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from "fs";
 import { join } from "path";
-import { createFastaRecord } from "@genotype/core/constructors";
-import { ValidationError } from "@genotype/core/errors";
-import { seqops } from "@genotype/core/operations";
-import { SplitProcessor } from "@genotype/core/operations/split";
-import type { AbstractSequence } from "@genotype/core/types";
+import { createFastaRecord } from "@genotype-ts/core/constructors";
+import { ValidationError } from "@genotype-ts/core/errors";
+import { seqops } from "@genotype-ts/core/operations";
+import { SplitProcessor } from "@genotype-ts/core/operations/split";
+import type { AbstractSequence } from "@genotype-ts/core/types";
 
 describe("SplitProcessor", () => {
   let processor: SplitProcessor;

@@ -10,7 +10,7 @@
  */
 
 import type { type } from "arktype";
-import { GenotypeError, ValidationError } from "@genotype/core/errors";
+import { GenotypeError, ValidationError } from "@genotype-ts/core/errors";
 
 /**
  * Custom validation function signature

@@ -1,21 +1,21 @@
 /**
  * SeqOps extension methods for tabular operations
  *
- * Augments SeqOps from @genotype/core with tabular write methods.
- * Import this module (or @genotype/tabular) to make these methods
+ * Augments SeqOps from @genotype-ts/core with tabular write methods.
+ * Import this module (or @genotype-ts/tabular) to make these methods
  * available on any SeqOps instance.
  *
  * This follows the same pattern as Rust extension traits: importing
  * the module adds methods to an existing type without modifying it.
  */
 
-import { SeqOps } from "@genotype/core/seqops";
-import type { AbstractSequence } from "@genotype/core/types";
-import type { JSONWriteOptions } from "@genotype/core/formats/json";
-import { openForWriting } from "@genotype/core/io/file-writer";
+import { SeqOps } from "@genotype-ts/core/seqops";
+import type { AbstractSequence } from "@genotype-ts/core/types";
+import type { JSONWriteOptions } from "@genotype-ts/core/formats/json";
+import { openForWriting } from "@genotype-ts/core/io/file-writer";
 import { type ColumnId, type Fx2TabOptions, fx2tab, TabularOps } from "./fx2tab";
 
-declare module "@genotype/core/seqops" {
+declare module "@genotype-ts/core/seqops" {
   interface SeqOps<T extends AbstractSequence> {
     toTabular<
       Columns extends readonly (ColumnId | string)[] = readonly ["id", "sequence", "length"],
@@ -35,7 +35,7 @@ declare module "@genotype/core/seqops" {
   }
 }
 
-declare module "@genotype/core/operations" {
+declare module "@genotype-ts/core/operations" {
   interface SeqOps<T extends AbstractSequence> {
     toTabular<
       Columns extends readonly (ColumnId | string)[] = readonly ["id", "sequence", "length"],

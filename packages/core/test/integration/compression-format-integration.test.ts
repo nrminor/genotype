@@ -9,14 +9,14 @@
  */
 
 import { describe, expect, test } from "vitest";
-import { CompressionDetector } from "@genotype/core/compression/detector";
+import { CompressionDetector } from "@genotype-ts/core/compression/detector";
 // fflate implementation is now in gzip.ts
-import { GzipDecompressor } from "@genotype/core/compression/gzip";
-import { CompressionError } from "@genotype/core/errors";
-import { BedParser } from "@genotype/core/formats/bed";
-import { FastaParser } from "@genotype/core/formats/fasta";
-import { FastqParser } from "@genotype/core/formats/fastq";
-import type { BedInterval, FastaSequence, FastqSequence } from "@genotype/core/types";
+import { GzipDecompressor } from "@genotype-ts/core/compression/gzip";
+import { CompressionError } from "@genotype-ts/core/errors";
+import { BedParser } from "@genotype-ts/core/formats/bed";
+import { FastaParser } from "@genotype-ts/core/formats/fasta";
+import { FastqParser } from "@genotype-ts/core/formats/fastq";
+import type { BedInterval, FastaSequence, FastqSequence } from "@genotype-ts/core/types";
 import "../matchers";
 
 describe("Compression-Format Integration Tests", () => {

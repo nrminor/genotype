@@ -14,8 +14,8 @@ import {
   wrapCompressionStream,
   wrapStream,
   ZstdDecompressor,
-} from "@genotype/core/compression/zstd";
-import { CompressionError } from "@genotype/core/errors";
+} from "@genotype-ts/core/compression/zstd";
+import { CompressionError } from "@genotype-ts/core/errors";
 
 // Test data
 const MOCK_FASTA_DATA = new TextEncoder().encode(

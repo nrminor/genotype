@@ -74,7 +74,7 @@ jobs:
           mise run check-consumer -- --pack-dir candidate
           cd candidate
           for package in core tabular parquet engine-wasm engine-linux-x64-gnu engine-darwin-arm64; do
-            test -s "genotype-$package.tgz"
+            test -s "genotype-ts-$package.tgz"
           done
           sha256sum ./*.tgz > SHA256SUMS
 

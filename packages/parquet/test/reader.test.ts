@@ -7,10 +7,10 @@
 
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { mkdirSync, rmSync } from "fs";
-import { createFastaRecord } from "@genotype/core/constructors";
-import { fx2tab } from "@genotype/tabular/fx2tab";
-import { writeParquet } from "@genotype/parquet/writer";
-import { readParquet } from "@genotype/parquet/reader";
+import { createFastaRecord } from "@genotype-ts/core/constructors";
+import { fx2tab } from "@genotype-ts/tabular/fx2tab";
+import { writeParquet } from "@genotype-ts/parquet/writer";
+import { readParquet } from "@genotype-ts/parquet/reader";
 
 const tempDir = "/tmp/genotype-parquet-reader-test";
 

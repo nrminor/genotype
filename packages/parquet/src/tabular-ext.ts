@@ -1,15 +1,15 @@
 /**
  * TabularOps extension for Parquet output
  *
- * Augments TabularOps from @genotype/tabular with a writeParquet method.
- * Import this module (or @genotype/parquet) to make writeParquet()
+ * Augments TabularOps from @genotype-ts/tabular with a writeParquet method.
+ * Import this module (or @genotype-ts/parquet) to make writeParquet()
  * available on any TabularOps instance.
  */
 
-import { TabularOps } from "@genotype/tabular/fx2tab";
+import { TabularOps } from "@genotype-ts/tabular/fx2tab";
 import { writeParquet, type ParquetWriteOptions } from "./writer";
 
-declare module "@genotype/tabular/fx2tab" {
+declare module "@genotype-ts/tabular/fx2tab" {
   // eslint-disable-next-line @typescript-eslint/no-unused-vars
   interface TabularOps<Columns> {
     writeParquet(path: string, options?: ParquetWriteOptions): Promise<void>;

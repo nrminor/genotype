@@ -1,8 +1,8 @@
 /**
- * @genotype/parquet — Apache Parquet read/write for genotype
+ * @genotype-ts/parquet — Apache Parquet read/write for genotype
  *
  * Provides parquet reading and writing backed by parquet-wasm
- * and Apache Arrow. Integrates with @genotype/tabular's fx2tab column types
+ * and Apache Arrow. Integrates with @genotype-ts/tabular's fx2tab column types
  * for typed sequence-to-parquet conversion.
  *
  * Importing this module augments TabularOps with writeParquet().

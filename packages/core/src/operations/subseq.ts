@@ -15,11 +15,11 @@
  */
 
 import { type } from "arktype";
-import { SequenceError, ValidationError } from "@genotype/core/errors";
-import { GenotypeString } from "@genotype/core/genotype-string";
-import { BedParser } from "@genotype/core/formats/bed";
-import { type GtfFeature, GtfParser } from "@genotype/core/formats/gtf";
-import type { AbstractSequence, BedInterval, QualityScoreBearing } from "@genotype/core/types";
+import { SequenceError, ValidationError } from "@genotype-ts/core/errors";
+import { GenotypeString } from "@genotype-ts/core/genotype-string";
+import { BedParser } from "@genotype-ts/core/formats/bed";
+import { type GtfFeature, GtfParser } from "@genotype-ts/core/formats/gtf";
+import type { AbstractSequence, BedInterval, QualityScoreBearing } from "@genotype-ts/core/types";
 import {
   type ParsedCoordinates,
   parseEndPosition,

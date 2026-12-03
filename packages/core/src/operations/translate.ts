@@ -8,12 +8,12 @@
  */
 
 import { type } from "arktype";
-import { translateBatch } from "@genotype/core/backend/service";
-import { createFastaRecord } from "@genotype/core/constructors";
-import { SequenceError, ValidationError } from "@genotype/core/errors";
-import { packSequences } from "@genotype/core/backend/batch";
-import type { TransformResult } from "@genotype/core/backend/kernel-types";
-import type { AbstractSequence } from "@genotype/core/types";
+import { translateBatch } from "@genotype-ts/core/backend/service";
+import { createFastaRecord } from "@genotype-ts/core/constructors";
+import { SequenceError, ValidationError } from "@genotype-ts/core/errors";
+import { packSequences } from "@genotype-ts/core/backend/batch";
+import type { TransformResult } from "@genotype-ts/core/backend/kernel-types";
+import type { AbstractSequence } from "@genotype-ts/core/types";
 import {
   GeneticCode,
   getGeneticCode,

@@ -10,8 +10,8 @@
  * point without manual polling.
  */
 
-import { ParseError } from "@genotype/core/errors";
-import type { ParserOptions } from "@genotype/core/types";
+import { ParseError } from "@genotype-ts/core/errors";
+import type { ParserOptions } from "@genotype-ts/core/types";
 
 /**
  * Abstract parser base class with shared option defaults.

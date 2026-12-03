@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vitest";
 import "./matchers";
-import { GenotypeString } from "@genotype/core/genotype-string";
+import { GenotypeString } from "@genotype-ts/core/genotype-string";
 
 describe("toEqualSequence matcher", () => {
   test("matches a string-backed GenotypeString", () => {

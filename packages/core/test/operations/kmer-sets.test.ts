@@ -1,7 +1,7 @@
 import { describe, expect, test } from "vitest";
-import { createKmerRecord } from "@genotype/core/constructors";
-import { KmerSet } from "@genotype/core/operations/types";
-import type { KmerSequence } from "@genotype/core/types";
+import { createKmerRecord } from "@genotype-ts/core/constructors";
+import { KmerSet } from "@genotype-ts/core/operations/types";
+import type { KmerSequence } from "@genotype-ts/core/types";
 
 function createKmer<K extends number>(
   kmerSize: K,

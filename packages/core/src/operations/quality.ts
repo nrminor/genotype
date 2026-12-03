@@ -12,12 +12,20 @@
  * no operations are requested, sequences pass through unchanged.
  */
 
-import { withQuality, withSequence } from "@genotype/core/constructors";
-import { qualityAvgBatch, qualityBinBatch, qualityTrimBatch } from "@genotype/core/backend/service";
+import { withQuality, withSequence } from "@genotype-ts/core/constructors";
+import {
+  qualityAvgBatch,
+  qualityBinBatch,
+  qualityTrimBatch,
+} from "@genotype-ts/core/backend/service";
 
-import { packQualityStrings } from "@genotype/core/backend/batch";
-import type { TransformResult } from "@genotype/core/backend/kernel-types";
-import type { AbstractSequence, QualityEncoding, QualityScoreBearing } from "@genotype/core/types";
+import { packQualityStrings } from "@genotype-ts/core/backend/batch";
+import type { TransformResult } from "@genotype-ts/core/backend/kernel-types";
+import type {
+  AbstractSequence,
+  QualityEncoding,
+  QualityScoreBearing,
+} from "@genotype-ts/core/types";
 import {
   type BinningStrategy,
   calculateRepresentatives,

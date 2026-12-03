@@ -14,7 +14,7 @@
 GenoType's goal is to fill a gap in the TypeScript ecosystem by providing a fully type-safe, performant, idiomatic library for parsing and processing genomic data in any of the major bioinformatic data formats. It's built with an obsession with developer experience and enables users to compose their own pipelines of sequence transformations in a fluent [DSL](https://en.wikipedia.org/wiki/Domain-specific_language). For example, the following "pipeline", mirroring a Unix pipeline of operations from the excellent [Seqkit command line interface](https://bioinf.shenwei.me/seqkit/), can be composed in TypeScript like so:
 
 ```typescript
-import { seqops } from "@genotype/core";
+import { seqops } from "@genotype-ts/core";
 
 await seqops(genomeSequences)
   .grep({ pattern: /^chr\d+/, target: "id" }) // Find chromosome sequences
@@ -48,16 +48,16 @@ Whether you're doing bioinformatics in the browser, writing a portable script, o
 Start with the core package:
 
 ```sh
-npm install @genotype/core
+npm install @genotype-ts/core
 ```
 
-| Package             | Use it for                                                      |
-| ------------------- | --------------------------------------------------------------- |
-| `@genotype/core`    | FASTA, FASTQ, and alignment I/O; fluent sequence operations     |
-| `@genotype/tabular` | Sequence metrics, table pipelines, and CSV, TSV, or JSON export |
-| `@genotype/parquet` | Parquet export, column projection, and sequence round trips     |
+| Package                | Use it for                                                      |
+| ---------------------- | --------------------------------------------------------------- |
+| `@genotype-ts/core`    | FASTA, FASTQ, and alignment I/O; fluent sequence operations     |
+| `@genotype-ts/tabular` | Sequence metrics, table pipelines, and CSV, TSV, or JSON export |
+| `@genotype-ts/parquet` | Parquet export, column projection, and sequence round trips     |
 
-Install the extensions you need, then import them to register their fluent methods. For example, `import "@genotype/tabular"` enables `.toTabular()`; importing `@genotype/parquet` also registers the tabular methods.
+Install the extensions you need, then import them to register their fluent methods. For example, `import "@genotype-ts/tabular"` enables `.toTabular()`; importing `@genotype-ts/parquet` also registers the tabular methods.
 
 ### Supported runtimes
 
@@ -85,7 +85,7 @@ For runnable scripts, see [`examples/`](examples/). Those examples are kept as s
 **Problem**: You've received Illumina sequencing data from a collaborator. As always, it needs quality control before analysis.
 
 ```typescript
-import { seqops, FastqParser } from "@genotype/core";
+import { seqops, FastqParser } from "@genotype-ts/core";
 
 // Parse FASTQ with quality encoding specification (or automatic detection)
 const parser = new FastqParser({
@@ -128,7 +128,7 @@ QC Report:
 **Problem**: You need to extract specific amplicon regions from sequencing data using PCR primers, with support for long reads and sequence validation.
 
 ```typescript
-import { primer, seqops } from "@genotype/core";
+import { primer, seqops } from "@genotype-ts/core";
 
 // Define primers with compile-time validation and IUPAC support
 const forwardPrimer = primer.literal("TCGTCGGCAGCGTCAGATGTGTATAAGAGACAG"); // Nextera adapter

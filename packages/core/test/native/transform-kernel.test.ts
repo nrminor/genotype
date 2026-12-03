@@ -1,7 +1,7 @@
 import { describe, expect } from "vitest";
-import { createFastaRecord } from "@genotype/core/constructors";
-import { packSequences } from "@genotype/core/backend/batch";
-import { TransformOp } from "@genotype/core/backend/kernel-types";
+import { createFastaRecord } from "@genotype-ts/core/constructors";
+import { packSequences } from "@genotype-ts/core/backend/batch";
+import { TransformOp } from "@genotype-ts/core/backend/kernel-types";
 import {
   complement,
   reverse,
@@ -10,8 +10,8 @@ import {
   toDNA,
   removeGaps,
   replaceAmbiguousBases,
-} from "@genotype/core/operations/core/sequence-manipulation";
-import type { AbstractSequence } from "@genotype/core/types";
+} from "@genotype-ts/core/operations/core/sequence-manipulation";
+import type { AbstractSequence } from "@genotype-ts/core/types";
 import { describeNative, requireNativeKernel, testNative } from "./harness";
 
 function makeSequences(...seqStrings: string[]): AbstractSequence[] {

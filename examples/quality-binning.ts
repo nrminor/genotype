@@ -10,7 +10,7 @@
  * kernels used by the backend when available.
  */
 
-import { FastqParser, FastqWriter, seqops } from "@genotype/core";
+import { FastqParser, FastqWriter, seqops } from "@genotype-ts/core";
 
 const readsPath = "examples/data/reads.fastq";
 const parser = new FastqParser({ qualityEncoding: "phred33" });

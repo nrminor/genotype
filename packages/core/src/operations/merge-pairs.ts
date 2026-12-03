@@ -2,18 +2,18 @@
  * Merge checked paired-end FASTQ reads with the accelerated read-merge kernel.
  */
 
-import { createFastqRecord } from "@genotype/core/constructors";
-import { packQualityStrings, packSequences, packStrings } from "@genotype/core/backend/batch";
-import { mergePairedReadsBatch } from "@genotype/core/backend/service";
+import { createFastqRecord } from "@genotype-ts/core/constructors";
+import { packQualityStrings, packSequences, packStrings } from "@genotype-ts/core/backend/batch";
+import { mergePairedReadsBatch } from "@genotype-ts/core/backend/service";
 import {
   PairedReadMergeTiePolicy,
   PairedReadOverlapTiePolicy,
   PairedReadValidationPreset,
   type PairedReadMergeOptions,
-} from "@genotype/core/backend/kernel-types";
-import { MemoryError, QualityError, SequenceError } from "@genotype/core/errors";
-import { GenotypeString } from "@genotype/core/genotype-string";
-import type { FastqSequence } from "@genotype/core/types";
+} from "@genotype-ts/core/backend/kernel-types";
+import { MemoryError, QualityError, SequenceError } from "@genotype-ts/core/errors";
+import { GenotypeString } from "@genotype-ts/core/genotype-string";
+import type { FastqSequence } from "@genotype-ts/core/types";
 import type { PairOptions } from "./pair";
 import type { ReadPair } from "./pair-stream";
 

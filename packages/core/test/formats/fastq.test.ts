@@ -5,13 +5,13 @@
 import { collectAsync } from "../utils/iterables";
 import { describe, expect, test } from "vitest";
 import "../matchers";
-import { FastqParser, type FastqSequence } from "@genotype/core/index";
+import { FastqParser, type FastqSequence } from "@genotype-ts/core/index";
 import {
   calculateQualityStats,
   detectEncoding,
   qualityToScores,
   scoresToQuality,
-} from "@genotype/core/operations/core/quality";
+} from "@genotype-ts/core/operations/core/quality";
 
 describe("QualityScores", () => {
   test("should convert Phred+33 to numbers", () => {

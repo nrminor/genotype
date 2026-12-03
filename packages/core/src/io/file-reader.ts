@@ -16,9 +16,9 @@ import {
   CompressionDetector,
   CompressionService,
   createDecompressor,
-} from "@genotype/core/compression";
-import type { FileMetadata, FileReaderOptions } from "@genotype/core/types";
-import { FilePathSchema, FileReaderOptionsSchema } from "@genotype/core/types";
+} from "@genotype-ts/core/compression";
+import type { FileMetadata, FileReaderOptions } from "@genotype-ts/core/types";
+import { FilePathSchema, FileReaderOptionsSchema } from "@genotype-ts/core/types";
 import { IOLayer, PlatformLayer } from "./layers";
 
 /** Typed error for file I/O failures within Effect pipelines. */

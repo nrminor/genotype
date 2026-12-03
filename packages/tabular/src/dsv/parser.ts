@@ -8,21 +8,26 @@
 
 import { type } from "arktype";
 import { dsvFormat } from "d3-dsv";
-import { CompressionDetector } from "@genotype/core/compression/detector";
-import { wrapStream as wrapGzipStream } from "@genotype/core/compression/gzip";
-import { wrapStream as wrapZstdStream } from "@genotype/core/compression/zstd";
+import { CompressionDetector } from "@genotype-ts/core/compression/detector";
+import { wrapStream as wrapGzipStream } from "@genotype-ts/core/compression/gzip";
+import { wrapStream as wrapZstdStream } from "@genotype-ts/core/compression/zstd";
 import { Effect, Stream } from "effect";
-import { CompressionError, DSVParseError, FileError, ValidationError } from "@genotype/core/errors";
+import {
+  CompressionError,
+  DSVParseError,
+  FileError,
+  ValidationError,
+} from "@genotype-ts/core/errors";
 import { TabularParseError } from "../errors";
-import { createStream, mapPlatformError } from "@genotype/core/io/file-reader";
-import type { CompressionFormat } from "@genotype/core/types";
-import { AbstractParser } from "@genotype/core/formats/abstract-parser";
+import { createStream, mapPlatformError } from "@genotype-ts/core/io/file-reader";
+import type { CompressionFormat } from "@genotype-ts/core/types";
+import { AbstractParser } from "@genotype-ts/core/formats/abstract-parser";
 import { DEFAULT_DELIMITERS, DEFAULT_ESCAPE, DEFAULT_QUOTE } from "./constants";
 import { detectDelimiter, detectHeaders } from "./detection";
 import type { DSVParserOptions, DSVRecord } from "./types";
 import { calculateBaseCount, calculateGC, calculateGCSkew, removeBOM } from "./utils";
 import { DSVParserOptionsSchema } from "./validation";
-import { IOLayer } from "@genotype/core/io/layers";
+import { IOLayer } from "@genotype-ts/core/io/layers";
 
 /**
  * DSV parser backed by d3-dsv

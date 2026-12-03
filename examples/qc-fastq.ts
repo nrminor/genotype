@@ -9,7 +9,7 @@
  * kernels when a native or WASM backend is available.
  */
 
-import { calculateAverageQuality, FastqParser, seqops } from "@genotype/core";
+import { calculateAverageQuality, FastqParser, seqops } from "@genotype-ts/core";
 
 const readsPath = "examples/data/reads.fastq";
 

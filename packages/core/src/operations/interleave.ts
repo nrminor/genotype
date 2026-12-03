@@ -1,4 +1,4 @@
-import type { AbstractSequence } from "@genotype/core/types";
+import type { AbstractSequence } from "@genotype-ts/core/types";
 
 /**
  * Options for interleaving two sequence streams

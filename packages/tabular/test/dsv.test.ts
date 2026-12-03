@@ -26,7 +26,7 @@ import {
   sniff,
   TSVParser,
   TSVWriter,
-} from "@genotype/tabular/dsv";
+} from "@genotype-ts/tabular/dsv";
 
 beforeAll(async () => {
   await mkdir("test/fixtures", { recursive: true });

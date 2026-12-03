@@ -8,11 +8,11 @@
  */
 
 import { type } from "arktype";
-import { findPatternBatch } from "@genotype/core/backend/service";
-import { ValidationError } from "@genotype/core/errors";
-import { packSequences } from "@genotype/core/backend/batch";
-import type { PatternSearchResult } from "@genotype/core/backend/kernel-types";
-import type { AbstractSequence, MotifLocation } from "@genotype/core/types";
+import { findPatternBatch } from "@genotype-ts/core/backend/service";
+import { ValidationError } from "@genotype-ts/core/errors";
+import { packSequences } from "@genotype-ts/core/backend/batch";
+import type { PatternSearchResult } from "@genotype-ts/core/backend/kernel-types";
+import type { AbstractSequence, MotifLocation } from "@genotype-ts/core/types";
 import { fuzzyMatch } from "./core/pattern-matching";
 import { reverseComplement } from "./core/sequence-manipulation";
 import type { LocateOptions } from "./types";

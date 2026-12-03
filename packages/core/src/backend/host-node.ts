@@ -14,7 +14,7 @@ export const backendLayer: Layer.Layer<
 > = nativeTarget
   ? nativeLayer
   : makeWasmLayer(() =>
-      readFile(new URL(import.meta.resolve("@genotype/engine-wasm/genotype_wasm_bg.wasm")))
+      readFile(new URL(import.meta.resolve("@genotype-ts/engine-wasm/genotype_wasm_bg.wasm")))
     );
 
 export function detectRuntime(): "node" | "bun" | "deno" {

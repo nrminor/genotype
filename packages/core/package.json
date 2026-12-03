@@ -1,5 +1,5 @@
 {
-  "name": "@genotype/core",
+  "name": "@genotype-ts/core",
   "version": "0.1.0",
   "description": "A feature-rich TypeScript library for working with genomic data formats (FASTA, FASTQ, SAM, BAM, BED)",
   "keywords": [

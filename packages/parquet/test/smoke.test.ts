@@ -1,5 +1,5 @@
 /**
- * Smoke tests for @genotype/parquet
+ * Smoke tests for @genotype-ts/parquet
  *
  * Verifies that parquet-wasm and apache-arrow dependencies load correctly
  * and that the package can be imported.
@@ -7,10 +7,10 @@
 
 import { describe, expect, test } from "vitest";
 import { Effect } from "effect";
-import { initParquetWasm } from "@genotype/parquet/wasm-init";
-import { PARQUET_VERSION } from "@genotype/parquet/version";
+import { initParquetWasm } from "@genotype-ts/parquet/wasm-init";
+import { PARQUET_VERSION } from "@genotype-ts/parquet/version";
 
-describe("@genotype/parquet smoke tests", () => {
+describe("@genotype-ts/parquet smoke tests", () => {
   test("package loads and exports version", () => {
     expect(PARQUET_VERSION).toBe("0.1.0");
   });

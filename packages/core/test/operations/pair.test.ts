@@ -14,11 +14,11 @@
 import { collectAsync } from "../utils/iterables";
 import { describe, expect, test } from "vitest";
 import "../matchers";
-import { createFastaRecord, createFastqRecord } from "@genotype/core/constructors";
-import { MemoryError, PairSyncError } from "@genotype/core/errors";
-import { SeqOps } from "@genotype/core/operations";
-import { PairProcessor } from "@genotype/core/operations/pair";
-import type { FastaSequence, FastqSequence } from "@genotype/core/types";
+import { createFastaRecord, createFastqRecord } from "@genotype-ts/core/constructors";
+import { MemoryError, PairSyncError } from "@genotype-ts/core/errors";
+import { SeqOps } from "@genotype-ts/core/operations";
+import { PairProcessor } from "@genotype-ts/core/operations/pair";
+import type { FastaSequence, FastqSequence } from "@genotype-ts/core/types";
 
 describe("PairProcessor", () => {
   const processor = new PairProcessor();

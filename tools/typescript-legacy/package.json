@@ -1,5 +1,5 @@
 {
-  "name": "@genotype/typescript-legacy-tools",
+  "name": "@genotype-ts/typescript-legacy-tools",
   "private": true,
   "devDependencies": {
     "type-coverage": "2.31.2",

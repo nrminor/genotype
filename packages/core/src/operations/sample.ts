@@ -8,8 +8,8 @@
  */
 
 import { type } from "arktype";
-import { ValidationError } from "@genotype/core/errors";
-import type { AbstractSequence } from "@genotype/core/types";
+import { ValidationError } from "@genotype-ts/core/errors";
+import type { AbstractSequence } from "@genotype-ts/core/types";
 import { RandomSampler, ReservoirSampler, SystematicSampler } from "./core/sampling";
 import type { SampleOptions } from "./types";
 

@@ -2,7 +2,7 @@
  * Separate the duplicate key from the rule for choosing a representative.
  */
 
-import { FastaParser, FastqParser, seqops } from "@genotype/core";
+import { FastaParser, FastqParser, seqops } from "@genotype-ts/core";
 
 const fastq = new FastqParser({ qualityEncoding: "phred33" });
 const readsPath = "examples/data/reads.fastq";

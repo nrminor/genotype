@@ -8,12 +8,12 @@
 
 import { type } from "arktype";
 import { Effect, Stream } from "effect";
-import { FileError, ParseError, ValidationError } from "@genotype/core/errors";
-import { createStream, mapPlatformError } from "@genotype/core/io/file-reader";
-import { backendRuntime } from "@genotype/core/backend/service";
-import { readLines } from "@genotype/core/io/stream-utils";
-import type { Strand } from "@genotype/core/types";
-import { AbstractParser } from "@genotype/core/formats/abstract-parser";
+import { FileError, ParseError, ValidationError } from "@genotype-ts/core/errors";
+import { createStream, mapPlatformError } from "@genotype-ts/core/io/file-reader";
+import { backendRuntime } from "@genotype-ts/core/backend/service";
+import { readLines } from "@genotype-ts/core/io/stream-utils";
+import type { Strand } from "@genotype-ts/core/types";
+import { AbstractParser } from "@genotype-ts/core/formats/abstract-parser";
 import type {
   DatabaseVariant,
   GtfFeature,

@@ -614,7 +614,7 @@ export const makeWasmLayer = (
     Effect.gen(function* () {
       const mod = yield* Effect.tryPromise({
         try: async () => {
-          const m = (await import("@genotype/engine-wasm")) as WasmModule;
+          const m = (await import("@genotype-ts/engine-wasm")) as WasmModule;
           if (readBytes) await m.default({ module_or_path: await readBytes() });
           else await m.default();
           return m;

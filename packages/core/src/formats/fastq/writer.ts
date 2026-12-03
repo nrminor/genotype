@@ -6,9 +6,9 @@
  */
 
 import { Effect } from "effect";
-import { ParseError } from "@genotype/core/errors";
-import { BackendService, backendRuntime } from "@genotype/core/backend/service";
-import type { FastqSequence } from "@genotype/core/types";
+import { ParseError } from "@genotype-ts/core/errors";
+import { BackendService, backendRuntime } from "@genotype-ts/core/backend/service";
+import type { FastqSequence } from "@genotype-ts/core/types";
 import { packFastqBatch } from "./batch";
 
 export class FastqWriter {

@@ -9,8 +9,8 @@
  * complement of that interval rather than a forward-strand slice.
  */
 
-import { FastaWriter, seqops } from "@genotype/core";
-import { Faidx } from "@genotype/core/operations/faidx";
+import { FastaWriter, seqops } from "@genotype-ts/core";
+import { Faidx } from "@genotype-ts/core/operations/faidx";
 
 const fastaPath = "examples/data/reference.fasta";
 

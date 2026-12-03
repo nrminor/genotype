@@ -7,10 +7,10 @@
 
 import { beforeEach, describe, expect, test } from "vitest";
 import "../matchers";
-import { createFastaRecord } from "@genotype/core/constructors";
-import { RmdupProcessor } from "@genotype/core/operations/rmdup";
-import type { RmdupOptions } from "@genotype/core/operations/types";
-import type { AbstractSequence } from "@genotype/core/types";
+import { createFastaRecord } from "@genotype-ts/core/constructors";
+import { RmdupProcessor } from "@genotype-ts/core/operations/rmdup";
+import type { RmdupOptions } from "@genotype-ts/core/operations/types";
+import type { AbstractSequence } from "@genotype-ts/core/types";
 
 function createSequence(id: string, sequence: string, description?: string): AbstractSequence {
   return createFastaRecord({ id, sequence, description });

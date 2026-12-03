@@ -4,9 +4,9 @@
 
 import { describe, expect, test } from "vitest";
 import "../matchers";
-import { createFastaRecord, createFastqRecord } from "@genotype/core/constructors";
-import { seqops } from "@genotype/core/operations";
-import type { FastaSequence, FastqSequence } from "@genotype/core/types";
+import { createFastaRecord, createFastqRecord } from "@genotype-ts/core/constructors";
+import { seqops } from "@genotype-ts/core/operations";
+import type { FastaSequence, FastqSequence } from "@genotype-ts/core/types";
 
 // Helper to create test FASTA sequences
 async function* createFastaSource(): AsyncIterable<FastaSequence> {

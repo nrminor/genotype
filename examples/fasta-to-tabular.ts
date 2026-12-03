@@ -17,9 +17,9 @@
  * The fixture returns amplicon_template: 39 bases, 56.4% GC.
  */
 
-import { FastaParser, seqops } from "@genotype/core";
-import "@genotype/parquet"; // Registers writeParquet() on tabular pipelines.
-import { fx2tab } from "@genotype/tabular";
+import { FastaParser, seqops } from "@genotype-ts/core";
+import "@genotype-ts/parquet"; // Registers writeParquet() on tabular pipelines.
+import { fx2tab } from "@genotype-ts/tabular";
 
 const fastaPath = "examples/data/reference.fasta";
 const parser = new FastaParser();

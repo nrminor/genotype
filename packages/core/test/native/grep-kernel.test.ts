@@ -1,8 +1,8 @@
 import { describe, expect } from "vitest";
-import { createFastaRecord } from "@genotype/core/constructors";
-import { packSequences } from "@genotype/core/backend/batch";
-import { hasPatternWithMismatches } from "@genotype/core/operations/core/pattern-matching";
-import type { AbstractSequence } from "@genotype/core/types";
+import { createFastaRecord } from "@genotype-ts/core/constructors";
+import { packSequences } from "@genotype-ts/core/backend/batch";
+import { hasPatternWithMismatches } from "@genotype-ts/core/operations/core/pattern-matching";
+import type { AbstractSequence } from "@genotype-ts/core/types";
 import { describeNative, requireNativeKernel, testNative } from "./harness";
 
 function makeSequences(...seqStrings: string[]): AbstractSequence[] {

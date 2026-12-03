@@ -11,17 +11,17 @@
 
 import { beforeAll, describe, expect, test, vi } from "vitest";
 import "../matchers";
-import { createFastaRecord, createFastqRecord } from "@genotype/core/constructors";
-import { ValidationError } from "@genotype/core/errors";
-import { seqops } from "@genotype/core/operations";
+import { createFastaRecord, createFastqRecord } from "@genotype-ts/core/constructors";
+import { ValidationError } from "@genotype-ts/core/errors";
+import { seqops } from "@genotype-ts/core/operations";
 import {
   ConvertProcessor,
   type Fa2FqOptions,
   type Fq2FaOptions,
   fa2fq,
   fq2fa,
-} from "@genotype/core/operations/convert";
-import type { AbstractSequence, FastaSequence, FastqSequence } from "@genotype/core/types";
+} from "@genotype-ts/core/operations/convert";
+import type { AbstractSequence, FastaSequence, FastqSequence } from "@genotype-ts/core/types";
 
 // Test data generators following established patterns
 function createFastqSequence(

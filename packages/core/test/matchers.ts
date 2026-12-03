@@ -1,5 +1,5 @@
 import { expect } from "vitest";
-import { GenotypeString } from "@genotype/core/genotype-string";
+import { GenotypeString } from "@genotype-ts/core/genotype-string";
 
 function describeValue(value: unknown): string {
   if (value === null) return "null";

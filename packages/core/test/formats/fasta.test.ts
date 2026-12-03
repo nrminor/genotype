@@ -4,7 +4,7 @@
 
 import { describe, expect, test } from "vitest";
 import "../matchers";
-import { FastaParser, type FastaSequence } from "@genotype/core/index";
+import { FastaParser, type FastaSequence } from "@genotype-ts/core/index";
 
 describe("FastaParser", () => {
   const parser = new FastaParser();

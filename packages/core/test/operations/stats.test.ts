@@ -3,9 +3,9 @@
  */
 
 import { describe, expect, test } from "vitest";
-import { createFastaRecord, createFastqRecord } from "@genotype/core/constructors";
-import { SequenceStatsCalculator } from "@genotype/core/operations/stats";
-import type { AbstractSequence, FastqSequence } from "@genotype/core/types";
+import { createFastaRecord, createFastqRecord } from "@genotype-ts/core/constructors";
+import { SequenceStatsCalculator } from "@genotype-ts/core/operations/stats";
+import type { AbstractSequence, FastqSequence } from "@genotype-ts/core/types";
 
 describe("SequenceStatsCalculator", () => {
   // Helper functions

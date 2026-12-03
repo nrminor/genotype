@@ -1,5 +1,5 @@
-import { type AbstractSequence, primer, seqops } from "@genotype/core";
-import "@genotype/tabular";
+import { type AbstractSequence, primer, seqops } from "@genotype-ts/core";
+import "@genotype-ts/tabular";
 
 void primer.literal("TCGTCGGCAGCG");
 

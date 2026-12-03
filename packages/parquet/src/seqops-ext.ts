@@ -1,15 +1,15 @@
 /**
  * SeqOps extension methods for Parquet operations
  *
- * Augments SeqOps from @genotype/core with parquet read/write methods.
- * Import this module (or @genotype/parquet) to make these methods
+ * Augments SeqOps from @genotype-ts/core with parquet read/write methods.
+ * Import this module (or @genotype-ts/parquet) to make these methods
  * available on SeqOps.
  */
 
-import { SeqOps } from "@genotype/core/seqops";
-import { convertRecordToSequence } from "@genotype/core/constructors";
-import type { AbstractSequence } from "@genotype/core/types";
-import "@genotype/tabular/seqops-ext";
+import { SeqOps } from "@genotype-ts/core/seqops";
+import { convertRecordToSequence } from "@genotype-ts/core/constructors";
+import type { AbstractSequence } from "@genotype-ts/core/types";
+import "@genotype-ts/tabular/seqops-ext";
 import { readParquet, type ParquetReadOptions, type ParquetRow } from "./reader";
 import { type ParquetWriteOptions } from "./writer";
 
@@ -59,7 +59,7 @@ function rowToSequence(row: ParquetRow, options?: ParquetSequenceReadOptions): A
   );
 }
 
-declare module "@genotype/core/seqops" {
+declare module "@genotype-ts/core/seqops" {
   interface SeqOps<T extends AbstractSequence> {
     writeParquet(
       path: string,

@@ -22,9 +22,9 @@
  * - IUPAC matching has overhead for ambiguous base expansion
  */
 
-import type { AbstractSequence } from "@genotype/core/types";
-import { GenotypeString, asString } from "@genotype/core/genotype-string";
-import { ValidationError } from "@genotype/core/errors";
+import type { AbstractSequence } from "@genotype-ts/core/types";
+import { GenotypeString, asString } from "@genotype-ts/core/genotype-string";
+import { ValidationError } from "@genotype-ts/core/errors";
 import { reverseComplement } from "./sequence-manipulation";
 import { expandAmbiguous } from "./sequence-validation";
 

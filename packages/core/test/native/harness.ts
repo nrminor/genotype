@@ -1,5 +1,5 @@
 import { describe, test } from "vitest";
-import { type NativeKernel, getNodeNativeKernelSync } from "@genotype/core/backend/node-native";
+import { type NativeKernel, getNodeNativeKernelSync } from "@genotype-ts/core/backend/node-native";
 
 export const nativeAvailable = getNodeNativeKernelSync() !== undefined;
 

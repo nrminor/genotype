@@ -12,8 +12,8 @@ import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { existsSync, unlinkSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
-import { readByteRangePromise, readToStringPromise } from "@genotype/core/io/file-reader";
-import { writeBytes, writeString } from "@genotype/core/io/file-writer";
+import { readByteRangePromise, readToStringPromise } from "@genotype-ts/core/io/file-reader";
+import { writeBytes, writeString } from "@genotype-ts/core/io/file-writer";
 
 describe("Effect DI Integration - Compression Layers", () => {
   let testFile: string;

@@ -14,10 +14,10 @@
  */
 
 import { type } from "arktype";
-import { grepBatch } from "@genotype/core/backend/service";
-import { GrepError, ValidationError } from "@genotype/core/errors";
-import { packSequences } from "@genotype/core/backend/batch";
-import type { AbstractSequence } from "@genotype/core/types";
+import { grepBatch } from "@genotype-ts/core/backend/service";
+import { GrepError, ValidationError } from "@genotype-ts/core/errors";
+import { packSequences } from "@genotype-ts/core/backend/batch";
+import type { AbstractSequence } from "@genotype-ts/core/types";
 import { hasPatternWithMismatches } from "./core/pattern-matching";
 import { escapeRegex } from "./core/string-utils";
 import type { GrepOptions, Processor } from "./types";

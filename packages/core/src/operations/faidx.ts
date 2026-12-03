@@ -8,16 +8,16 @@
 
 import { type } from "arktype";
 import { Effect, FileSystem } from "effect";
-import { CompressionDetector } from "@genotype/core/compression/detector";
-import { createFastaRecord } from "@genotype/core/constructors";
-import { ParseError, ValidationError } from "@genotype/core/errors";
+import { CompressionDetector } from "@genotype-ts/core/compression/detector";
+import { createFastaRecord } from "@genotype-ts/core/constructors";
+import { ParseError, ValidationError } from "@genotype-ts/core/errors";
 import {
   existsPromise,
   readByteRangePromise,
   readToStringPromise,
-} from "@genotype/core/io/file-reader";
-import { PlatformLayer } from "@genotype/core/io/layers";
-import type { FastaSequence, ParseResult } from "@genotype/core/types";
+} from "@genotype-ts/core/io/file-reader";
+import { PlatformLayer } from "@genotype-ts/core/io/layers";
+import type { FastaSequence, ParseResult } from "@genotype-ts/core/types";
 import { reverseComplement } from "./core/sequence-manipulation";
 
 /**

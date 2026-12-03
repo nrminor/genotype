@@ -8,12 +8,12 @@
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { existsSync, mkdirSync, readFileSync, rmSync } from "fs";
 import { Effect } from "effect";
-import { createFastaRecord } from "@genotype/core/constructors";
-import { fx2tab, TabularOps } from "@genotype/tabular/fx2tab";
-import "@genotype/tabular";
-import "@genotype/parquet";
-import { initParquetWasm } from "@genotype/parquet/wasm-init";
-import { writeParquet } from "@genotype/parquet/writer";
+import { createFastaRecord } from "@genotype-ts/core/constructors";
+import { fx2tab, TabularOps } from "@genotype-ts/tabular/fx2tab";
+import "@genotype-ts/tabular";
+import "@genotype-ts/parquet";
+import { initParquetWasm } from "@genotype-ts/parquet/wasm-init";
+import { writeParquet } from "@genotype-ts/parquet/writer";
 import { tableFromIPC } from "apache-arrow";
 
 const tempDir = "/tmp/genotype-parquet-test";

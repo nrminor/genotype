@@ -20,7 +20,7 @@ import type {
 import type { FastqSequenceSortOptions, FindPatternBatchOptions, GrepBatchOptions } from "./types";
 import { BackendService, type NativeAddonLoadError, type NativeAddonNotFoundError } from "./common";
 import type { WasmInitializationError } from "./wasm";
-import { RuntimeEnvLayer } from "@genotype/core/io/layers";
+import { RuntimeEnvLayer } from "@genotype-ts/core/io/layers";
 
 export {
   BackendService,

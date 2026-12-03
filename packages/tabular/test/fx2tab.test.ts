@@ -1,16 +1,16 @@
 import { afterEach, describe, expect, test } from "vitest";
 import "../../core/test/matchers";
 import { rm } from "node:fs/promises";
-import { createFastaRecord, createFastqRecord } from "@genotype/core/constructors";
-import { FileError } from "@genotype/core/errors";
+import { createFastaRecord, createFastqRecord } from "@genotype-ts/core/constructors";
+import { FileError } from "@genotype-ts/core/errors";
 import {
   baseContent,
   baseCount,
   sequenceAlphabet,
-} from "@genotype/core/operations/core/calculations";
-import { hashMD5 } from "@genotype/core/operations/core/hashing";
-import { type ColumnId, type Fx2TabRow, fx2tab, TabularOps } from "@genotype/tabular/fx2tab";
-import type { AbstractSequence } from "@genotype/core/types";
+} from "@genotype-ts/core/operations/core/calculations";
+import { hashMD5 } from "@genotype-ts/core/operations/core/hashing";
+import { type ColumnId, type Fx2TabRow, fx2tab, TabularOps } from "@genotype-ts/tabular/fx2tab";
+import type { AbstractSequence } from "@genotype-ts/core/types";
 
 describe("fx2tab", () => {
   const createFasta = (id: string, sequence: string, description?: string) =>

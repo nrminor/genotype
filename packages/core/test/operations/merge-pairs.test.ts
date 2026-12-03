@@ -1,7 +1,7 @@
 import { describe, expect, test } from "vitest";
-import { createFastqRecord } from "@genotype/core/constructors";
-import { SeqOps } from "@genotype/core/operations";
-import type { FastqSequence } from "@genotype/core/types";
+import { createFastqRecord } from "@genotype-ts/core/constructors";
+import { SeqOps } from "@genotype-ts/core/operations";
+import type { FastqSequence } from "@genotype-ts/core/types";
 
 function fastq(id: string, sequence: string, quality: string): FastqSequence {
   return createFastqRecord({ id, sequence, quality, qualityEncoding: "phred33" });

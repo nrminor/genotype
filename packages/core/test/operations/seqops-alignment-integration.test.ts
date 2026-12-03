@@ -10,10 +10,10 @@
 
 import { join } from "path";
 import { beforeAll, describe, expect, test } from "vitest";
-import { createFastaRecord } from "@genotype/core/constructors";
-import { AlignmentParser } from "@genotype/core/formats/alignment";
-import { seqops } from "@genotype/core/operations";
-import type { AlignmentRecord } from "@genotype/core/types";
+import { createFastaRecord } from "@genotype-ts/core/constructors";
+import { AlignmentParser } from "@genotype-ts/core/formats/alignment";
+import { seqops } from "@genotype-ts/core/operations";
+import type { AlignmentRecord } from "@genotype-ts/core/types";
 
 const SAM_PATH = join(process.cwd(), "test", "fixtures", "valid-alignments.sam");
 

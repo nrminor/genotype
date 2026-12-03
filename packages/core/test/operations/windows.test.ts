@@ -1,9 +1,9 @@
 import { describe, expect, test } from "vitest";
 import "../matchers";
-import { createFastaRecord } from "@genotype/core/constructors";
-import { ValidationError } from "@genotype/core/errors";
-import { WindowsProcessor } from "@genotype/core/operations/windows";
-import type { KmerSequence } from "@genotype/core/types";
+import { createFastaRecord } from "@genotype-ts/core/constructors";
+import { ValidationError } from "@genotype-ts/core/errors";
+import { WindowsProcessor } from "@genotype-ts/core/operations/windows";
+import type { KmerSequence } from "@genotype-ts/core/types";
 
 function createSequence(id: string, sequence: string, lineNumber = 1) {
   return createFastaRecord({ id, sequence, lineNumber });

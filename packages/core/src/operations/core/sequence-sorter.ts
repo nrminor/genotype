@@ -5,24 +5,24 @@ import {
   BackendUnavailableError,
   backendRuntime,
   createFastqSequenceSorter,
-} from "@genotype/core/backend/service";
+} from "@genotype-ts/core/backend/service";
 import type {
   FastqSequenceSorterHandle,
   FastqSequenceSortOptions,
-} from "@genotype/core/backend/types";
+} from "@genotype-ts/core/backend/types";
 import {
   packFastqBatches,
   unpackFastaSortBatch,
   unpackFastqBatch,
-} from "@genotype/core/formats/fastq/batch";
-import { ValidationError } from "@genotype/core/errors";
-import { genotypeStringInternal } from "@genotype/core/genotype-string";
+} from "@genotype-ts/core/formats/fastq/batch";
+import { ValidationError } from "@genotype-ts/core/errors";
+import { genotypeStringInternal } from "@genotype-ts/core/genotype-string";
 import type {
   AbstractSequence,
   FastaSequence,
   FastqSequence,
   QualityEncoding,
-} from "@genotype/core/types";
+} from "@genotype-ts/core/types";
 import { calculateAverageQuality } from "./quality";
 
 const NATIVE_SORT_INPUT_BYTES = 4 * 1024 * 1024;

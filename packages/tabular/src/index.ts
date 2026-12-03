@@ -1,10 +1,10 @@
 /**
- * @genotype/tabular — Tabular data formats for genotype
+ * @genotype-ts/tabular — Tabular data formats for genotype
  *
  * DSV parsing/writing and fx2tab sequence-to-table conversion.
- * JSON morphs and schemas stay in @genotype/core/formats/json.
+ * JSON morphs and schemas stay in @genotype-ts/core/formats/json.
  *
- * Importing this module augments SeqOps from @genotype/core with
+ * Importing this module augments SeqOps from @genotype-ts/core with
  * tabular methods: toTabular, writeTSV, writeCSV, writeDSV,
  * writeJSON, writeJSONL.
  */

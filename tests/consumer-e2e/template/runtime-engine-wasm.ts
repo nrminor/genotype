@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
-import { BackendService, backendRuntime, transformBatch } from "@genotype/core/backend/service";
-import type { TransformOp } from "@genotype/core/backend/kernel-types";
+import { BackendService, backendRuntime, transformBatch } from "@genotype-ts/core/backend/service";
+import type { TransformOp } from "@genotype-ts/core/backend/kernel-types";
 
 const backend = await backendRuntime.runPromise(BackendService.useSync((service) => service.kind));
 assert.equal(backend, "wasm");

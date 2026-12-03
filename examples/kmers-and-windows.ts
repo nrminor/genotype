@@ -9,7 +9,7 @@
  * normal streaming sequence workflow.
  */
 
-import { FastaParser, seqops } from "@genotype/core";
+import { FastaParser, seqops } from "@genotype-ts/core";
 
 const fastaPath = "examples/data/reference.fasta";
 const parser = new FastaParser();

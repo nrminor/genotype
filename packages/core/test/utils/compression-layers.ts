@@ -10,8 +10,8 @@ import {
   CompressionError,
   CompressionService,
   type CompressionServiceShape,
-} from "@genotype/core/compression/service";
-import type { CompressionFormat } from "@genotype/core/types";
+} from "@genotype-ts/core/compression/service";
+import type { CompressionFormat } from "@genotype-ts/core/types";
 
 /**
  * Mock compression service that passes through data unchanged.

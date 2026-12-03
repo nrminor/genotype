@@ -11,8 +11,8 @@
 import { readFileSync } from "fs";
 import { join } from "path";
 import { beforeAll, describe, expect, test } from "vitest";
-import { AlignmentParser } from "@genotype/core/formats/alignment";
-import type { AlignmentRecord } from "@genotype/core/types";
+import { AlignmentParser } from "@genotype-ts/core/formats/alignment";
+import type { AlignmentRecord } from "@genotype-ts/core/types";
 
 const FIXTURES = join(process.cwd(), "test", "fixtures");
 const SAM_PATH = join(FIXTURES, "valid-alignments.sam");

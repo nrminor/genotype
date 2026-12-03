@@ -1,7 +1,7 @@
 /**
  * Tests for SeqOps parquet extension methods.
  *
- * Verifies that importing @genotype/parquet augments SeqOps with
+ * Verifies that importing @genotype-ts/parquet augments SeqOps with
  * fromParquet() and writeParquet(), enabling full round-trip:
  *
  *   sequences → seqops().writeParquet() → SeqOps.fromParquet() → sequences
@@ -10,11 +10,11 @@
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { existsSync, mkdirSync, rmSync } from "fs";
 import "../../core/test/matchers";
-import { createFastaRecord, createFastqRecord } from "@genotype/core/constructors";
-import { SeqOps, seqops } from "@genotype/core/seqops";
-import type { FastaSequence, FastqSequence } from "@genotype/core/types";
-import "@genotype/tabular";
-import "@genotype/parquet";
+import { createFastaRecord, createFastqRecord } from "@genotype-ts/core/constructors";
+import { SeqOps, seqops } from "@genotype-ts/core/seqops";
+import type { FastaSequence, FastqSequence } from "@genotype-ts/core/types";
+import "@genotype-ts/tabular";
+import "@genotype-ts/parquet";
 
 const tempDir = "/tmp/genotype-parquet-seqops-test";
 const SeqOpsWithParquet = SeqOps as typeof SeqOps & {

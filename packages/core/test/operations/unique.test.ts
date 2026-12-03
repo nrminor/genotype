@@ -1,9 +1,9 @@
 import { describe, expect, test } from "vitest";
 import "../matchers";
-import { createFastaRecord, createFastqRecord } from "@genotype/core/constructors";
-import { seqops } from "@genotype/core/operations";
-import { UniqueProcessor } from "@genotype/core/operations/unique";
-import type { AbstractSequence, FastqSequence } from "@genotype/core/types";
+import { createFastaRecord, createFastqRecord } from "@genotype-ts/core/constructors";
+import { seqops } from "@genotype-ts/core/operations";
+import { UniqueProcessor } from "@genotype-ts/core/operations/unique";
+import type { AbstractSequence, FastqSequence } from "@genotype-ts/core/types";
 
 describe("UniqueProcessor", () => {
   async function* makeAsync<T>(items: T[]): AsyncIterable<T> {

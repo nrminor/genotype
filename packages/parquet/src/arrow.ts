@@ -4,13 +4,13 @@
  * Bridges between Fx2TabRow (row-oriented) and Apache Arrow (columnar).
  * Collects rows into column arrays, builds Arrow Tables for parquet-wasm.
  *
- * These are internal to @genotype/parquet — not part of the public API.
+ * These are internal to @genotype-ts/parquet — not part of the public API.
  */
 
 import { Effect } from "effect";
 import { tableFromArrays, tableToIPC } from "apache-arrow";
 import type { Table } from "apache-arrow";
-import type { Fx2TabRow, ColumnId } from "@genotype/tabular/fx2tab";
+import type { Fx2TabRow, ColumnId } from "@genotype-ts/tabular/fx2tab";
 import { ParquetWriteError } from "./errors";
 
 /**

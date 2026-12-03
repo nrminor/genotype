@@ -16,7 +16,7 @@
 
 import { Context, Effect, Layer, Schema } from "effect";
 import { Zstd } from "@hpcc-js/wasm-zstd";
-import type { CompressionFormat } from "@genotype/core/types";
+import type { CompressionFormat } from "@genotype-ts/core/types";
 import {
   compress as compressGzip,
   createCompressionStream as createGzipCompressionStream,
@@ -135,7 +135,7 @@ const gzipDecompress = Effect.fn("CompressionService.decompress")(function* (
 export class CompressionService extends Context.Service<
   CompressionService,
   CompressionServiceShape
->()("@genotype/CompressionService") {
+>()("@genotype-ts/CompressionService") {
   static readonly Live: Layer.Layer<CompressionService> = Layer.succeed(CompressionService)(
     CompressionService.of({
       compress: gzipCompress,

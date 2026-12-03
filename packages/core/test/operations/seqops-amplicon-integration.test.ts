@@ -1,9 +1,9 @@
 import { beforeEach, describe, expect, test } from "vitest";
 import "../matchers";
-import { createFastaRecord } from "@genotype/core/constructors";
-import { primer } from "@genotype/core/operations/core/alphabet";
-import { SeqOps } from "@genotype/core/operations/index";
-import type { AbstractSequence } from "@genotype/core/types";
+import { createFastaRecord } from "@genotype-ts/core/constructors";
+import { primer } from "@genotype-ts/core/operations/core/alphabet";
+import { SeqOps } from "@genotype-ts/core/operations/index";
+import type { AbstractSequence } from "@genotype-ts/core/types";
 
 describe("SeqOps Amplicon Integration", () => {
   let testSequences: AbstractSequence[];

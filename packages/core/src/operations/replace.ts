@@ -15,11 +15,11 @@
 
 import { type } from "arktype";
 import { Effect, Path } from "effect";
-import { ValidationError } from "@genotype/core/errors";
-import { withSequence } from "@genotype/core/constructors";
-import { readToStringPromise } from "@genotype/core/io/file-reader";
-import { PlatformLayer } from "@genotype/core/io/layers";
-import type { AbstractSequence } from "@genotype/core/types";
+import { ValidationError } from "@genotype-ts/core/errors";
+import { withSequence } from "@genotype-ts/core/constructors";
+import { readToStringPromise } from "@genotype-ts/core/io/file-reader";
+import { PlatformLayer } from "@genotype-ts/core/io/layers";
+import type { AbstractSequence } from "@genotype-ts/core/types";
 import { escapeRegex } from "./core/string-utils";
 import type { ReplaceOptions } from "./types";
 

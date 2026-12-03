@@ -1,8 +1,8 @@
 import { readFile } from "node:fs/promises";
 import { expect, test, vi } from "vitest";
-import { wasmLayer } from "@genotype/core/backend/wasm";
-import { createFastaRecord, createFastqRecord } from "@genotype/core/constructors";
-import { seqops } from "@genotype/core/operations";
+import { wasmLayer } from "@genotype-ts/core/backend/wasm";
+import { createFastaRecord, createFastqRecord } from "@genotype-ts/core/constructors";
+import { seqops } from "@genotype-ts/core/operations";
 
 const wasmMemory = vi.hoisted(() => ({ current: undefined as WebAssembly.Memory | undefined }));
 
@@ -11,7 +11,7 @@ vi.mock("#host", async (importOriginal) => {
   return { ...host, backendLayer: wasmLayer };
 });
 
-vi.mock("@genotype/engine-wasm", async (importOriginal) => {
+vi.mock("@genotype-ts/engine-wasm", async (importOriginal) => {
   const wasm = await importOriginal<{
     default: (options: { module_or_path: Uint8Array }) => Promise<{ memory: WebAssembly.Memory }>;
   }>();

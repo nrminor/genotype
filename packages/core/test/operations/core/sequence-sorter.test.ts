@@ -12,9 +12,9 @@ import {
   getTopSequences,
   SequenceSorter,
   sortSequences,
-} from "@genotype/core/operations/core/sequence-sorter";
-import { createFastaRecord, createFastqRecord } from "@genotype/core/constructors";
-import type { AbstractSequence, FastqSequence } from "@genotype/core/types";
+} from "@genotype-ts/core/operations/core/sequence-sorter";
+import { createFastaRecord, createFastqRecord } from "@genotype-ts/core/constructors";
+import type { AbstractSequence, FastqSequence } from "@genotype-ts/core/types";
 import "../../matchers";
 
 /** Helper to create test sequences with required length field */

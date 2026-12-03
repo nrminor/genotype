@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vitest";
-import { createFastaRecord } from "@genotype/core/constructors";
-import { packSequences } from "@genotype/core/backend/batch";
+import { createFastaRecord } from "@genotype-ts/core/constructors";
+import { packSequences } from "@genotype-ts/core/backend/batch";
 
 describe("packSequences", () => {
   test("packs sequences into contiguous buffer with correct offsets", () => {

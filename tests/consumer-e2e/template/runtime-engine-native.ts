@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { FastqParser, seqops } from "@genotype/core";
+import { FastqParser, seqops } from "@genotype-ts/core";
 
 const dir = await mkdtemp(join(tmpdir(), "genotype-native-smoke-"));
 try {

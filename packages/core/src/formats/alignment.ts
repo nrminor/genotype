@@ -14,11 +14,11 @@
  */
 
 import { Effect, Option, Stream } from "effect";
-import { GenotypeString } from "@genotype/core/genotype-string";
-import type { AlignmentBatch, AlignmentReaderHandle } from "@genotype/core/backend";
-import { BackendService, backendRuntime } from "@genotype/core/backend/service";
-import { BamError } from "@genotype/core/errors";
-import type { AlignmentRecord, ParserOptions } from "@genotype/core/types";
+import { GenotypeString } from "@genotype-ts/core/genotype-string";
+import type { AlignmentBatch, AlignmentReaderHandle } from "@genotype-ts/core/backend";
+import { BackendService, backendRuntime } from "@genotype-ts/core/backend/service";
+import { BamError } from "@genotype-ts/core/errors";
+import type { AlignmentRecord, ParserOptions } from "@genotype-ts/core/types";
 import { AbstractParser } from "./abstract-parser";
 
 const DEFAULT_BATCH_SIZE = 4096;

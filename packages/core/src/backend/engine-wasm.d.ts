@@ -1,4 +1,4 @@
-declare module "@genotype/engine-wasm" {
+declare module "@genotype-ts/engine-wasm" {
   const init: () => Promise<unknown> | unknown;
   export default init;
 }

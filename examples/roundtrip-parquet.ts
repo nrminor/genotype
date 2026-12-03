@@ -19,9 +19,9 @@
  * The fixture returns 3 contigs, 135 total bases, and a longest contig of 64.
  */
 
-import { FastaParser, FastqParser, seqops } from "@genotype/core";
+import { FastaParser, FastqParser, seqops } from "@genotype-ts/core";
 // The Parquet entry point registers both the Parquet and tabular methods.
-import { fromParquet, readParquet } from "@genotype/parquet";
+import { fromParquet, readParquet } from "@genotype-ts/parquet";
 
 const fastaPath = "examples/data/reference.fasta";
 const parquetPath = "examples/output/reference.parquet";

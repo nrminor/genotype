@@ -9,7 +9,7 @@
  * sorted runs on disk: https://github.com/nrminor/spillover
  */
 
-import { FastqParser, seqops } from "@genotype/core";
+import { FastqParser, seqops } from "@genotype-ts/core";
 
 const readsPath = "examples/data/reads.fastq";
 const parser = new FastqParser({ qualityEncoding: "phred33" });

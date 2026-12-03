@@ -12,13 +12,13 @@
  */
 
 import { Effect, Option, Stream } from "effect";
-import { createFastqRecord } from "@genotype/core/constructors";
-import { FileError, ParseError } from "@genotype/core/errors";
-import type { FastqReaderHandle } from "@genotype/core/backend/types";
-import { BackendService, backendRuntime } from "@genotype/core/backend/service";
-import { detectEncoding } from "@genotype/core/operations/core/quality";
-import type { FastqSequence, QualityEncoding } from "@genotype/core/types";
-import { AbstractParser } from "@genotype/core/formats/abstract-parser";
+import { createFastqRecord } from "@genotype-ts/core/constructors";
+import { FileError, ParseError } from "@genotype-ts/core/errors";
+import type { FastqReaderHandle } from "@genotype-ts/core/backend/types";
+import { BackendService, backendRuntime } from "@genotype-ts/core/backend/service";
+import { detectEncoding } from "@genotype-ts/core/operations/core/quality";
+import type { FastqSequence, QualityEncoding } from "@genotype-ts/core/types";
+import { AbstractParser } from "@genotype-ts/core/formats/abstract-parser";
 import type { FastqParserOptions } from "./types";
 import { unpackFastqBatch } from "./batch";
 

@@ -54,10 +54,10 @@
  *
  */
 
-import type { AbstractSequence } from "@genotype/core/types";
-import { hashBatch } from "@genotype/core/backend/service";
+import type { AbstractSequence } from "@genotype-ts/core/types";
+import { hashBatch } from "@genotype-ts/core/backend/service";
 import { getNodeNativeKernelSync } from "#host";
-import { extractHashKey, packSequences } from "@genotype/core/backend/batch";
+import { extractHashKey, packSequences } from "@genotype-ts/core/backend/batch";
 import { BloomFilter, ScalableBloomFilter } from "./bloom-filter";
 
 const BATCH_BYTE_BUDGET = 4 * 1024 * 1024;

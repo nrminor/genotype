@@ -5,8 +5,8 @@
  * strings, quality encoding metadata, and paired-end read support.
  */
 
-export { PairSyncError } from "@genotype/core/errors";
-export type { FastqSequence } from "@genotype/core/types";
+export { PairSyncError } from "@genotype-ts/core/errors";
+export type { FastqSequence } from "@genotype-ts/core/types";
 
 export { PairedFastqParser } from "./paired";
 export { FastqParser } from "./parser";

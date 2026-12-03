@@ -6,11 +6,11 @@
  */
 
 import { beforeEach, describe, expect, test } from "vitest";
-import { createFastaRecord } from "@genotype/core/constructors";
-import { ValidationError } from "@genotype/core/errors";
-import { LocateProcessor } from "@genotype/core/operations/locate";
-import type { LocateOptions } from "@genotype/core/operations/types";
-import type { AbstractSequence, MotifLocation } from "@genotype/core/types";
+import { createFastaRecord } from "@genotype-ts/core/constructors";
+import { ValidationError } from "@genotype-ts/core/errors";
+import { LocateProcessor } from "@genotype-ts/core/operations/locate";
+import type { LocateOptions } from "@genotype-ts/core/operations/types";
+import type { AbstractSequence, MotifLocation } from "@genotype-ts/core/types";
 
 /**
  * Helper to convert an array to an async iterable for compatibility with LocateProcessor

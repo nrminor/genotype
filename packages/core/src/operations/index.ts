@@ -10,10 +10,10 @@
  *
  */
 
-import { createFastqRecord } from "@genotype/core/constructors";
-import { FastaWriter, FastqWriter } from "@genotype/core/formats";
-import { JSONLParser, type JSONParseOptions, JSONParser } from "@genotype/core/formats/json";
-import { openForWriting } from "@genotype/core/io/file-writer";
+import { createFastqRecord } from "@genotype-ts/core/constructors";
+import { FastaWriter, FastqWriter } from "@genotype-ts/core/formats";
+import { JSONLParser, type JSONParseOptions, JSONParser } from "@genotype-ts/core/formats/json";
+import { openForWriting } from "@genotype-ts/core/io/file-writer";
 import type {
   AbstractSequence,
   AlignmentRecord,
@@ -23,7 +23,7 @@ import type {
   MotifLocation,
   QualityScoreBearing,
   ValidGenomicRegion,
-} from "@genotype/core/types";
+} from "@genotype-ts/core/types";
 // Import processors
 import { AmpliconProcessor } from "./amplicon";
 import { CleanProcessor } from "./clean";
@@ -1715,7 +1715,7 @@ export class SeqOps<T extends AbstractSequence> {
   }
 
   // --- Tabular methods (writeJSON, writeJSONL, toTabular, fx2tab, asRows,
-  //     writeTSV, writeCSV, writeDSV) have moved to @genotype/tabular ---
+  //     writeTSV, writeCSV, writeDSV) have moved to @genotype-ts/tabular ---
 
   /**
    * Collect all sequences into an array

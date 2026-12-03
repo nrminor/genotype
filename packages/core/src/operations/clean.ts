@@ -8,12 +8,12 @@
  */
 
 import { type } from "arktype";
-import { removeGapsBatch, replaceAmbiguousBatch } from "@genotype/core/backend/service";
-import { withSequence } from "@genotype/core/constructors";
-import { ValidationError } from "@genotype/core/errors";
-import { GenotypeString } from "@genotype/core/genotype-string";
-import { packSequences } from "@genotype/core/backend/batch";
-import type { AbstractSequence } from "@genotype/core/types";
+import { removeGapsBatch, replaceAmbiguousBatch } from "@genotype-ts/core/backend/service";
+import { withSequence } from "@genotype-ts/core/constructors";
+import { ValidationError } from "@genotype-ts/core/errors";
+import { GenotypeString } from "@genotype-ts/core/genotype-string";
+import { packSequences } from "@genotype-ts/core/backend/batch";
+import type { AbstractSequence } from "@genotype-ts/core/types";
 import type { CleanOptions, Processor } from "./types";
 
 /** Byte budget per native batch. Sequences accumulate until this threshold. */

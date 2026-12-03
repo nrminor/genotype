@@ -6,11 +6,11 @@
  */
 
 import { beforeEach, describe, expect, test } from "vitest";
-import { createFastaRecord } from "@genotype/core/constructors";
-import { seqops } from "@genotype/core/operations/index";
-import { SampleProcessor } from "@genotype/core/operations/sample";
-import type { SampleOptions } from "@genotype/core/operations/types";
-import type { AbstractSequence } from "@genotype/core/types";
+import { createFastaRecord } from "@genotype-ts/core/constructors";
+import { seqops } from "@genotype-ts/core/operations/index";
+import { SampleProcessor } from "@genotype-ts/core/operations/sample";
+import type { SampleOptions } from "@genotype-ts/core/operations/types";
+import type { AbstractSequence } from "@genotype-ts/core/types";
 
 /** Convert an array to AsyncIterable for processor tests */
 async function* toAsync<T>(items: T[]): AsyncIterable<T> {

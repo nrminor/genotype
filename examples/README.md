@@ -1,8 +1,8 @@
 # GenoType examples
 
 These examples compare ways to express the same workflow with GenoType.
-Copy `examples/` to a Node.js 26 ESM project with `@genotype/core`,
-`@genotype/tabular`, and `@genotype/parquet` installed. Before publication, use
+Copy `examples/` to a Node.js 26 ESM project with `@genotype-ts/core`,
+`@genotype-ts/tabular`, and `@genotype-ts/parquet` installed. Before publication, use
 the corresponding candidate tarballs. Run the commands from the directory
 containing `examples/`. The FASTQ spill-to-disk example requires a native addon.
 

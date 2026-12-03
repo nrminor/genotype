@@ -10,9 +10,9 @@ import {
   hasPattern,
   SequenceMatcher,
   type SequenceMatch,
-} from "@genotype/core/operations/core/pattern-matching";
-import { createFastaRecord } from "@genotype/core/constructors";
-import type { AbstractSequence } from "@genotype/core/types";
+} from "@genotype-ts/core/operations/core/pattern-matching";
+import { createFastaRecord } from "@genotype-ts/core/constructors";
+import type { AbstractSequence } from "@genotype-ts/core/types";
 
 describe("SequenceMatcher", () => {
   // Helper to create test sequences

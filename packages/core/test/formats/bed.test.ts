@@ -8,9 +8,9 @@
 
 import { collectAsync } from "../utils/iterables";
 import { beforeEach, describe, expect, test } from "vitest";
-import { BedError } from "@genotype/core/errors";
-import { BedParser, BedUtils, BedWriter } from "@genotype/core/formats/bed";
-import type { BedInterval } from "@genotype/core/types";
+import { BedError } from "@genotype-ts/core/errors";
+import { BedParser, BedUtils, BedWriter } from "@genotype-ts/core/formats/bed";
+import type { BedInterval } from "@genotype-ts/core/types";
 
 describe("BED Format - Current Implementation Behavior", () => {
   let parser: BedParser;

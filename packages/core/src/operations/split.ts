@@ -8,11 +8,11 @@
 
 import { type } from "arktype";
 import { Effect, FileSystem } from "effect";
-import { SplitError, ValidationError } from "@genotype/core/errors";
-import { FastaWriter, FastqWriter } from "@genotype/core/formats";
-import { appendString, openForWriting } from "@genotype/core/io/file-writer";
-import { PlatformLayer } from "@genotype/core/io/layers";
-import type { AbstractSequence, FastaSequence, FastqSequence } from "@genotype/core/types";
+import { SplitError, ValidationError } from "@genotype-ts/core/errors";
+import { FastaWriter, FastqWriter } from "@genotype-ts/core/formats";
+import { appendString, openForWriting } from "@genotype-ts/core/io/file-writer";
+import { PlatformLayer } from "@genotype-ts/core/io/layers";
+import type { AbstractSequence, FastaSequence, FastqSequence } from "@genotype-ts/core/types";
 import type { SplitOptions } from "./types";
 
 /**

@@ -6,7 +6,7 @@
  */
 
 import { dsvFormat } from "d3-dsv";
-import type { CompressionFormat } from "@genotype/core/types";
+import type { CompressionFormat } from "@genotype-ts/core/types";
 
 /**
  * Detect the delimiter used in DSV content

@@ -76,7 +76,7 @@ jobs:
           const crypto = require('node:crypto');
           const { execFileSync } = require('node:child_process');
           const packages = ['core', 'tabular', 'parquet', 'engine-wasm', 'engine-linux-x64-gnu', 'engine-darwin-arm64'];
-          const expected = packages.map(name => `genotype-${name}.tgz`);
+          const expected = packages.map(name => `genotype-ts-${name}.tgz`);
           const files = fs.readdirSync('candidate').sort();
           if (JSON.stringify(files) !== JSON.stringify([...expected, 'SHA256SUMS'].sort())) {
             throw new Error('Candidate must contain exactly the six tarballs and SHA256SUMS');
@@ -85,17 +85,17 @@ jobs:
           if (lines.length !== expected.length) throw new Error('Unexpected checksum count');
           const checksums = new Map();
           for (const line of lines) {
-            const match = /^([a-f0-9]{64})  \.\/(genotype-[a-z0-9-]+\.tgz)$/.exec(line);
+            const match = /^([a-f0-9]{64})  \.\/(genotype-ts-[a-z0-9-]+\.tgz)$/.exec(line);
             if (!match || checksums.has(match[2]) || !expected.includes(match[2])) throw new Error('Invalid checksum manifest');
             checksums.set(match[2], match[1]);
           }
           for (const name of packages) {
-            const file = `genotype-${name}.tgz`;
+            const file = `genotype-ts-${name}.tgz`;
             const path = `candidate/${file}`;
             const digest = crypto.createHash('sha256').update(fs.readFileSync(path)).digest('hex');
             if (digest !== checksums.get(file)) throw new Error(`Checksum mismatch: ${file}`);
             const metadata = JSON.parse(execFileSync('tar', ['-xOzf', path, 'package/package.json'], { encoding: 'utf8', maxBuffer: 1024 * 1024 }));
-            if (metadata.name !== `@genotype/${name}` || metadata.version !== process.env.RELEASE_TAG.slice(1)) {
+            if (metadata.name !== `@genotype-ts/${name}` || metadata.version !== process.env.RELEASE_TAG.slice(1)) {
               throw new Error(`Package identity or version mismatch: ${file}`);
             }
           }
@@ -127,17 +127,17 @@ jobs:
             echo "Provenance identifies this staging workflow and revision; it does not independently attest the earlier candidate build."
           } >> "$GITHUB_STEP_SUMMARY"
           for package in engine-wasm engine-linux-x64-gnu engine-darwin-arm64 core tabular parquet; do
-            echo "Staging @genotype/$package"
+            echo "Staging @genotype-ts/$package"
             # Never retry a mutation automatically: a failed response may hide a successful stage.
-            if npm stage publish "candidate/genotype-$package.tgz" \
+            if npm stage publish "candidate/genotype-ts-$package.tgz" \
               --registry=https://registry.npmjs.org/ --access=public --tag=latest \
               --provenance --ignore-scripts --fetch-retries=0 --json \
               > "receipts/$package.stdout.json" 2> "receipts/$package.stderr.log"; then
-              echo "- @genotype/$package: command succeeded; see receipt artifact." >> "$GITHUB_STEP_SUMMARY"
+              echo "- @genotype-ts/$package: command succeeded; see receipt artifact." >> "$GITHUB_STEP_SUMMARY"
               cat "receipts/$package.stdout.json"
             else
               status=$?
-              echo "- @genotype/$package: command failed (exit $status); remote state is uncertain. Later packages were not attempted." >> "$GITHUB_STEP_SUMMARY"
+              echo "- @genotype-ts/$package: command failed (exit $status); remote state is uncertain. Later packages were not attempted." >> "$GITHUB_STEP_SUMMARY"
               cat "receipts/$package.stderr.log" >&2
               exit "$status"
             fi

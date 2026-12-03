@@ -1,5 +1,5 @@
 {
-  "name": "@genotype/tabular",
+  "name": "@genotype-ts/tabular",
   "version": "0.1.0",
   "description": "Tabular data formats for genotype: DSV parsing/writing, fx2tab sequence-to-table conversion, and JSON tabular morphs",
   "license": "MIT",
@@ -54,7 +54,7 @@
     "typecheck": "tsc --noEmit -p tsconfig.test.json"
   },
   "dependencies": {
-    "@genotype/core": "workspace:*",
+    "@genotype-ts/core": "workspace:*",
     "arktype": "^2.2.0",
     "d3-dsv": "^3.0.1",
     "effect": "4.1.7"

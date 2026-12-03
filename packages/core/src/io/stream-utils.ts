@@ -6,8 +6,8 @@
  * cross-platform compatibility.
  */
 
-import { BufferError, MemoryError, StreamError } from "@genotype/core/errors";
-import type { LineProcessingResult } from "@genotype/core/types";
+import { BufferError, MemoryError, StreamError } from "@genotype-ts/core/errors";
+import type { LineProcessingResult } from "@genotype-ts/core/types";
 import { detectRuntime } from "./runtime";
 
 // Constants for stream processing

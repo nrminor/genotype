@@ -6,9 +6,9 @@
  * handled at the pairing boundary according to PairOptions.
  */
 
-import { MemoryError, PairSyncError } from "@genotype/core/errors";
-import { defaultExtractPairId } from "@genotype/core/formats/fastq/paired";
-import type { AbstractSequence } from "@genotype/core/types";
+import { MemoryError, PairSyncError } from "@genotype-ts/core/errors";
+import { defaultExtractPairId } from "@genotype-ts/core/formats/fastq/paired";
+import type { AbstractSequence } from "@genotype-ts/core/types";
 import type { PairOptions } from "./pair";
 
 export interface ReadPair<T extends AbstractSequence> {

@@ -6,13 +6,13 @@ import {
   ResourceLimitError,
   SecurityPathError,
   ValidationError,
-} from "@genotype/core/errors";
+} from "@genotype-ts/core/errors";
 import {
   ChromosomeSchema,
   FilePathSchema,
   GenomicCoordinate,
   SequenceIdSchema,
-} from "@genotype/core/types";
+} from "@genotype-ts/core/types";
 
 describe("Empty Validation Audit Fixes - Proper Error Handling", () => {
   describe("Security Path Validation", () => {

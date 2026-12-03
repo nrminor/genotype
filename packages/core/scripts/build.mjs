@@ -66,7 +66,7 @@ if (buildNative) {
     "--output-dir",
     nativeDir,
     "--js-package-name",
-    "@genotype/engine",
+    "@genotype-ts/engine",
     "--js",
     "index.cjs",
     ...(isDev ? [] : ["--release"]),

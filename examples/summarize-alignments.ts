@@ -9,7 +9,7 @@
  * with normal sequence operations.
  */
 
-import { AlignmentParser, SeqOps } from "@genotype/core";
+import { AlignmentParser, SeqOps } from "@genotype-ts/core";
 
 const samPath = "examples/data/alignments.sam";
 

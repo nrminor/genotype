@@ -37,8 +37,8 @@
     "lib": ["ES2022", "DOM"],
     "types": ["node"],
     "paths": {
-      "@genotype/core/*": ["./src/*"],
-      "@genotype/engine-wasm": ["./src/backend/engine-wasm.d.ts"]
+      "@genotype-ts/core/*": ["./src/*"],
+      "@genotype-ts/engine-wasm": ["./src/backend/engine-wasm.d.ts"]
     },
     "plugins": [{ "name": "@effect/language-service" }]
   },

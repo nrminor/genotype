@@ -1,4 +1,4 @@
-import type { AbstractSequence } from "@genotype/core/types";
+import type { AbstractSequence } from "@genotype-ts/core/types";
 import { SequenceSorter, type SortOptions } from "./core/sequence-sorter";
 
 /** Run a named sort using the shared validation and dispatch. */

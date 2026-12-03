@@ -7,20 +7,20 @@
  *
  */
 
-import { ConcatError, FileError } from "@genotype/core/errors";
-import { detectFormat, parseAny } from "@genotype/core/index";
+import { ConcatError, FileError } from "@genotype-ts/core/errors";
+import { detectFormat, parseAny } from "@genotype-ts/core/index";
 import {
   existsPromise,
   getMetadataPromise,
   readToStringPromise,
-} from "@genotype/core/io/file-reader";
+} from "@genotype-ts/core/io/file-reader";
 import type {
   AbstractSequence,
   BedInterval,
   FastaSequence,
   FastqSequence,
   FormatDetection,
-} from "@genotype/core/types";
+} from "@genotype-ts/core/types";
 import type { ConcatOptions, Processor } from "./types";
 
 /**

@@ -5,7 +5,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { access, readFile, stat as statFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { FaiBuilder, Faidx } from "@genotype/core/operations/faidx";
+import { FaiBuilder, Faidx } from "@genotype-ts/core/operations/faidx";
 
 async function fileExists(path: string): Promise<boolean> {
   try {

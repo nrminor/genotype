@@ -10,9 +10,9 @@ import {
   ExactDeduplicator,
   findDuplicates,
   SequenceDeduplicator,
-} from "@genotype/core/operations/core/sequence-deduplicator";
-import { createFastaRecord } from "@genotype/core/constructors";
-import type { AbstractSequence } from "@genotype/core/types";
+} from "@genotype-ts/core/operations/core/sequence-deduplicator";
+import { createFastaRecord } from "@genotype-ts/core/constructors";
+import type { AbstractSequence } from "@genotype-ts/core/types";
 
 /** Helper to create test sequences with required length field */
 function seq(id: string, sequence: string, description?: string): AbstractSequence {

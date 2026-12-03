@@ -8,8 +8,8 @@
 
 import { type } from "arktype";
 import { dsvFormat } from "d3-dsv";
-import { ValidationError } from "@genotype/core/errors";
-import { writeString } from "@genotype/core/io/file-writer";
+import { ValidationError } from "@genotype-ts/core/errors";
+import { writeString } from "@genotype-ts/core/io/file-writer";
 import { protectFromExcel } from "./excel-protection";
 import type { DSVRecord, DSVWriterOptions } from "./types";
 import { calculateBaseCount, calculateGC } from "./utils";

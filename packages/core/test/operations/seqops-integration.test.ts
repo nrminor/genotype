@@ -1,8 +1,8 @@
 import { describe, expect, test } from "vitest";
-import { createFastaRecord } from "@genotype/core/constructors";
-import { seqops } from "@genotype/core/operations";
-import { KmerSet, SequenceSet } from "@genotype/core/operations/types";
-import type { AbstractSequence } from "@genotype/core/types";
+import { createFastaRecord } from "@genotype-ts/core/constructors";
+import { seqops } from "@genotype-ts/core/operations";
+import { KmerSet, SequenceSet } from "@genotype-ts/core/operations/types";
+import type { AbstractSequence } from "@genotype-ts/core/types";
 import "../matchers";
 
 function createSequence(

@@ -12,10 +12,10 @@ import {
   createFastqRecord,
   type FastaRecordInput,
   type FastqRecordInput,
-} from "@genotype/core/constructors";
-import { SeqOps, seqops } from "@genotype/core/operations";
-import type { UnpairedStats } from "@genotype/core/operations/interleave";
-import type { AbstractSequence, FastqSequence } from "@genotype/core/types";
+} from "@genotype-ts/core/constructors";
+import { SeqOps, seqops } from "@genotype-ts/core/operations";
+import type { UnpairedStats } from "@genotype-ts/core/operations/interleave";
+import type { AbstractSequence, FastqSequence } from "@genotype-ts/core/types";
 
 describe("SeqOps", () => {
   // Helper functions

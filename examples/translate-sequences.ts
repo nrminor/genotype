@@ -2,7 +2,7 @@
  * Translate DNA into proteins with the code and input spans you choose.
  */
 
-import { FastaParser, seqops } from "@genotype/core";
+import { FastaParser, seqops } from "@genotype-ts/core";
 
 const parser = new FastaParser();
 

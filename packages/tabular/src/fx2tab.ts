@@ -10,14 +10,14 @@
 
 import { type } from "arktype";
 import { Effect } from "effect";
-import { BackendService, backendLayer } from "@genotype/core/backend/service";
+import { BackendService, backendLayer } from "@genotype-ts/core/backend/service";
 import { CustomColumnError } from "./errors";
 import {
   convertRecordToSequence,
   createFastaRecord,
   createFastqRecord,
-} from "@genotype/core/constructors";
-import { FileError, ParseError } from "@genotype/core/errors";
+} from "@genotype-ts/core/constructors";
+import { FileError, ParseError } from "@genotype-ts/core/errors";
 import {
   CSVParser,
   CSVWriter,
@@ -27,29 +27,33 @@ import {
   TSVParser,
   TSVWriter,
 } from "./dsv";
-import type { JSONWriteOptions } from "@genotype/core/formats/json";
+import type { JSONWriteOptions } from "@genotype-ts/core/formats/json";
 import {
   generateCollectionMetadata,
   serializeJSON,
   serializeJSONPretty,
   serializeJSONWithMetadata,
   serializeJSONWithMetadataPretty,
-} from "@genotype/core/formats/json";
-import { createStreamPromise, existsPromise, getSizePromise } from "@genotype/core/io/file-reader";
-import { openForWriting } from "@genotype/core/io/file-writer";
-import { readLines } from "@genotype/core/io/stream-utils";
-import { packSequences, type PackedBatch } from "@genotype/core/backend/batch";
+} from "@genotype-ts/core/formats/json";
+import {
+  createStreamPromise,
+  existsPromise,
+  getSizePromise,
+} from "@genotype-ts/core/io/file-reader";
+import { openForWriting } from "@genotype-ts/core/io/file-writer";
+import { readLines } from "@genotype-ts/core/io/stream-utils";
+import { packSequences, type PackedBatch } from "@genotype-ts/core/backend/batch";
 import {
   SequenceMetricFlag,
   type SequenceMetricsResult,
-} from "@genotype/core/backend/kernel-types";
-import type { AbstractSequence, FastqSequence } from "@genotype/core/types";
+} from "@genotype-ts/core/backend/kernel-types";
+import type { AbstractSequence, FastqSequence } from "@genotype-ts/core/types";
 import {
   baseContent,
   baseCount,
   sequenceAlphabet,
-} from "@genotype/core/operations/core/calculations";
-import { hashMD5 } from "@genotype/core/operations/core/hashing";
+} from "@genotype-ts/core/operations/core/calculations";
+import { hashMD5 } from "@genotype-ts/core/operations/core/hashing";
 
 /** Default columns if none specified */
 const DEFAULT_COLUMNS = ["id", "sequence", "length"] as const;

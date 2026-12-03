@@ -13,10 +13,10 @@ import {
   classifyBatch,
   removeGapsBatch,
   replaceInvalidBatch,
-} from "@genotype/core/backend/service";
-import { withSequence } from "@genotype/core/constructors";
-import { ValidationError } from "@genotype/core/errors";
-import { packSequences } from "@genotype/core/backend/batch";
+} from "@genotype-ts/core/backend/service";
+import { withSequence } from "@genotype-ts/core/constructors";
+import { ValidationError } from "@genotype-ts/core/errors";
+import { packSequences } from "@genotype-ts/core/backend/batch";
 import {
   CLASS_BDHV,
   CLASS_N,
@@ -28,8 +28,8 @@ import {
   CLASS_WEAK,
   NUM_CLASSES,
   ValidationMode,
-} from "@genotype/core/backend/kernel-types";
-import type { AbstractSequence } from "@genotype/core/types";
+} from "@genotype-ts/core/backend/kernel-types";
+import type { AbstractSequence } from "@genotype-ts/core/types";
 import type { Processor, ValidateOptions } from "./types";
 
 export {

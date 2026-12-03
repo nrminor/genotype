@@ -28,7 +28,7 @@
  * ```
  */
 
-import { AlphabetValidationError } from "@genotype/core/errors";
+import { AlphabetValidationError } from "@genotype-ts/core/errors";
 import { IUPAC_DNA, IUPAC_RNA } from "./sequence-validation";
 
 /**

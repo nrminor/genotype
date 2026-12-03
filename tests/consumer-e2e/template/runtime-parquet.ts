@@ -1,6 +1,6 @@
-import type { AbstractSequence } from "@genotype/core";
-import { SeqOps, seqops } from "@genotype/core/seqops";
-import "@genotype/parquet";
+import type { AbstractSequence } from "@genotype-ts/core";
+import { SeqOps, seqops } from "@genotype-ts/core/seqops";
+import "@genotype-ts/parquet";
 
 const ops = seqops(
   (async function* () {

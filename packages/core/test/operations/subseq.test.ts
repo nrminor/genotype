@@ -14,10 +14,10 @@
  */
 
 import { describe, expect, test } from "vitest";
-import { createFastaRecord, createFastqRecord } from "@genotype/core/constructors";
-import { SeqOps } from "@genotype/core/operations";
-import { SubseqExtractor } from "@genotype/core/operations/subseq";
-import type { AbstractSequence } from "@genotype/core/types";
+import { createFastaRecord, createFastqRecord } from "@genotype-ts/core/constructors";
+import { SeqOps } from "@genotype-ts/core/operations";
+import { SubseqExtractor } from "@genotype-ts/core/operations/subseq";
+import type { AbstractSequence } from "@genotype-ts/core/types";
 import "../matchers";
 
 describe("SubseqExtractor", () => {

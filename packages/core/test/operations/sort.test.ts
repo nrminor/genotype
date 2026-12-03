@@ -10,13 +10,13 @@ import { mkdtemp, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { beforeEach, describe, expect, test, vi } from "vitest";
-import * as backend from "@genotype/core/backend/service";
-import { createFastaRecord, createFastqRecord } from "@genotype/core/constructors";
-import { packFastqBatch, packFastqBatches } from "@genotype/core/formats/fastq/batch";
-import { SortProcessor } from "@genotype/core/operations/sort";
-import { seqops } from "@genotype/core/operations";
-import type { AbstractSequence, FastqSequence } from "@genotype/core/types";
-import type { SortOptions } from "@genotype/core/operations/core/sequence-sorter";
+import * as backend from "@genotype-ts/core/backend/service";
+import { createFastaRecord, createFastqRecord } from "@genotype-ts/core/constructors";
+import { packFastqBatch, packFastqBatches } from "@genotype-ts/core/formats/fastq/batch";
+import { SortProcessor } from "@genotype-ts/core/operations/sort";
+import { seqops } from "@genotype-ts/core/operations";
+import type { AbstractSequence, FastqSequence } from "@genotype-ts/core/types";
+import type { SortOptions } from "@genotype-ts/core/operations/core/sequence-sorter";
 import "../matchers";
 
 /**

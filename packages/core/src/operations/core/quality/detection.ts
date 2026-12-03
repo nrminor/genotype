@@ -5,10 +5,10 @@
  * from FASTQ data, including fast heuristic and statistical approaches.
  */
 
-import { QualityError } from "@genotype/core/errors";
-import { asString } from "@genotype/core/genotype-string";
-import type { GenotypeString } from "@genotype/core/genotype-string";
-import type { QualityEncoding } from "@genotype/core/types";
+import { QualityError } from "@genotype-ts/core/errors";
+import { asString } from "@genotype-ts/core/genotype-string";
+import type { GenotypeString } from "@genotype-ts/core/genotype-string";
+import type { QualityEncoding } from "@genotype-ts/core/types";
 import type { DetectionResult } from "./types";
 
 /**

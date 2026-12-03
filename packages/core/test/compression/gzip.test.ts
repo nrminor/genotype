@@ -7,8 +7,8 @@
 
 import { describe, expect, test } from "vitest";
 import { gzipSync } from "fflate";
-import { GzipDecompressor } from "@genotype/core/compression/gzip";
-import { CompressionError } from "@genotype/core/errors";
+import { GzipDecompressor } from "@genotype-ts/core/compression/gzip";
+import { CompressionError } from "@genotype-ts/core/errors";
 
 // Mock gzip data for testing (simplified header + data)
 const _MOCK_FASTA_DATA = new TextEncoder().encode(">sequence1\nACGTACGT\n>sequence2\nGGCCTTAA\n");

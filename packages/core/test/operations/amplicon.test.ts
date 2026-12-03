@@ -1,9 +1,9 @@
 import { beforeEach, describe, expect, test } from "vitest";
 import "../matchers";
-import { createFastaRecord } from "@genotype/core/constructors";
-import { AmpliconProcessor } from "@genotype/core/operations/amplicon";
-import { primer } from "@genotype/core/operations/core/alphabet";
-import type { FastaSequence, PrimerSequence } from "@genotype/core/types";
+import { createFastaRecord } from "@genotype-ts/core/constructors";
+import { AmpliconProcessor } from "@genotype-ts/core/operations/amplicon";
+import { primer } from "@genotype-ts/core/operations/core/alphabet";
+import type { FastaSequence, PrimerSequence } from "@genotype-ts/core/types";
 
 // Helper to convert arrays to async iterables (established pattern)
 async function* toAsyncIterable<T>(items: T[]): AsyncIterable<T> {

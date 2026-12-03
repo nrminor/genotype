@@ -841,7 +841,7 @@ let binding: NativeBinding | undefined;
 
 function loadNativeBinding(): NativeBinding {
   if (binding !== undefined) return binding;
-  const packageName = `@genotype/engine-${nativeTarget}`;
+  const packageName = `@genotype-ts/engine-${nativeTarget}`;
   let path: string;
   try {
     // Source checkouts build the addon alongside the generated declarations.

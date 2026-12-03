@@ -17,8 +17,8 @@ import {
   FileIOError,
   readByteRangePromise,
   readToStringPromise,
-} from "@genotype/core/io/file-reader";
-import { writeString } from "@genotype/core/io/file-writer";
+} from "@genotype-ts/core/io/file-reader";
+import { writeString } from "@genotype-ts/core/io/file-writer";
 
 describe("Effect DI Error Handling", () => {
   let testFile: string;

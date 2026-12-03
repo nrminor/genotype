@@ -1,5 +1,5 @@
-import { seqops, type AbstractSequence } from "@genotype/core";
-import "@genotype/tabular";
+import { seqops, type AbstractSequence } from "@genotype-ts/core";
+import "@genotype-ts/tabular";
 
 async function* reads() {
   yield { id: "r1", sequence: "ACGT", length: 4 };

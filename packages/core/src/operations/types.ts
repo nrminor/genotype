@@ -7,7 +7,7 @@
  *
  */
 
-import type { AbstractSequence, KmerSequence, PrimerSequence } from "@genotype/core/types";
+import type { AbstractSequence, KmerSequence, PrimerSequence } from "@genotype-ts/core/types";
 import {
   sequenceArrayToMap,
   sequenceContainment,

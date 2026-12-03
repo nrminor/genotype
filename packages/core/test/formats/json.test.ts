@@ -2,15 +2,15 @@
  * JSON/JSONL Format Parser Tests
  *
  * Tests for JSONParser and JSONLParser.
- * Morph/serialization tests and tabular write tests have moved to @genotype/tabular.
+ * Morph/serialization tests and tabular write tests have moved to @genotype-ts/tabular.
  */
 
 import { collectAsync } from "../utils/iterables";
 import { describe, expect, test } from "vitest";
 import "../matchers";
-import { ParseError } from "@genotype/core/errors";
-import { JSONLParser, JSONParser } from "@genotype/core/formats/json";
-import type { FastaSequence, FastqSequence } from "@genotype/core/types";
+import { ParseError } from "@genotype-ts/core/errors";
+import { JSONLParser, JSONParser } from "@genotype-ts/core/formats/json";
+import type { FastaSequence, FastqSequence } from "@genotype-ts/core/types";
 
 describe("JSON Format - JSONParser", () => {
   describe("parseString()", () => {

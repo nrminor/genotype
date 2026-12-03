@@ -8,13 +8,13 @@
  * escape hatch applies per-sequence after all kernel ops complete.
  */
 
-import { withSequence } from "@genotype/core/constructors";
-import { transformBatch } from "@genotype/core/backend/service";
+import { withSequence } from "@genotype-ts/core/constructors";
+import { transformBatch } from "@genotype-ts/core/backend/service";
 
-import { GenotypeString } from "@genotype/core/genotype-string";
-import { packSequences } from "@genotype/core/backend/batch";
-import { TransformOp } from "@genotype/core/backend/kernel-types";
-import type { AbstractSequence, AlignmentRecord } from "@genotype/core/types";
+import { GenotypeString } from "@genotype-ts/core/genotype-string";
+import { packSequences } from "@genotype-ts/core/backend/batch";
+import { TransformOp } from "@genotype-ts/core/backend/kernel-types";
+import type { AbstractSequence, AlignmentRecord } from "@genotype-ts/core/types";
 import type { AlignmentTransformOptions, Processor, TransformOptions } from "./types";
 
 /** Byte budget per native batch. Sequences accumulate until this threshold. */

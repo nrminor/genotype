@@ -1,5 +1,5 @@
 {
-  "name": "@genotype/parquet",
+  "name": "@genotype-ts/parquet",
   "version": "0.1.0",
   "description": "Apache Parquet read/write support for genotype, backed by parquet-wasm and Apache Arrow",
   "license": "MIT",
@@ -72,13 +72,13 @@
     "parquet-wasm": "^0.7.1"
   },
   "devDependencies": {
-    "@genotype/core": "workspace:*",
-    "@genotype/tabular": "workspace:*",
+    "@genotype-ts/core": "workspace:*",
+    "@genotype-ts/tabular": "workspace:*",
     "@types/node": "^22.19.15"
   },
   "peerDependencies": {
-    "@genotype/core": "^0.1.0",
-    "@genotype/tabular": "^0.1.0",
+    "@genotype-ts/core": "^0.1.0",
+    "@genotype-ts/tabular": "^0.1.0",
     "typescript": ">5.9.3"
   }
 }

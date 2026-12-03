@@ -4,7 +4,7 @@
 [![Build Native](https://github.com/nrminor/genotype/actions/workflows/build.yml/badge.svg)](https://github.com/nrminor/genotype/actions/workflows/build.yml)
 [![Docs Build Status](https://github.com/nrminor/genotype/actions/workflows/docs.yml/badge.svg)](https://github.com/nrminor/genotype/actions/workflows/docs.yml)
 [![Docs Site](https://img.shields.io/badge/docs-TypeDoc-blue.svg)](https://nrminor.github.io/genotype/)
-[![TypeScript](https://img.shields.io/badge/TypeScript-5.5+-blue.svg)](https://www.typescriptlang.org/)
+[![TypeScript](https://img.shields.io/badge/TypeScript-tested%20with%207-blue.svg)](https://www.typescriptlang.org/)
 [![Rust Nightly](https://img.shields.io/badge/Rust-%23000000.svg?e&logo=rust&logoColor=white)](#)
 [![WebAssembly](https://img.shields.io/badge/WebAssembly-654FF0?logo=webassembly&logoColor=fff)](#)
 [![License](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
@@ -16,58 +16,74 @@ GenoType's goal is to fill a gap in the TypeScript ecosystem by providing a full
 ```typescript
 import { seqops } from "@genotype/core";
 
-const results = await seqops(genomeSequences)
+await seqops(genomeSequences)
   .grep({ pattern: /^chr\d+/, target: "id" }) // Find chromosome sequences
   .filter({ minLength: 100, maxGC: 60 }) // Filter by length and GC content
   .sample({ n: 1000, strategy: "reservoir" }) // Statistical sampling
   .sort({ by: "length", order: "desc" }) // Sort longest first
-  .rmdup({ by: "sequence", caseSensitive: false }) // Remove duplicates
+  .rmdup({ by: "sequence", caseSensitive: false, exact: true }) // Remove duplicates
   .writeFasta("analyzed_genome.fasta");
 ```
 
-A majority of features provided in SeqKit will also be provided by GenoType, plus some extra goodies that make sense in the context of a TypeScript library (e.g., K-mer set algebra or higher-order function combinators).
+GenoType brings familiar SeqKit-style operations into TypeScript and adds tools that fit naturally in a library, such as typed k-mer set algebra and composable predicates.
 
 ### Fast internals
 
-Where possible, GenoType delegates sequence operations to SIMD accelerated kernels implemented in Rust. These optimizations, together with the overall speed of modern JavaScript runtimes, make GenoType's performance competitive with if not better than SeqKit, which is implemented in Go and was one of the inspirations behind GenoType's DSL (benchmarks coming soon!). Additionally, Rust compiles both to native extensions as well as WebAssembly modules, which means GenoType's SIMD kernels can run on the server, in the browser, or anywhere in between.
+Where possible, GenoType delegates sequence operations to SIMD-accelerated kernels implemented in Rust. The same Rust engine compiles to native addons and WebAssembly, so those kernels can run on the server or in the browser. For FASTQ inputs larger than memory, the native sorter uses [Spillover](https://github.com/nrminor/spillover) to write sorted runs to disk and merge them.
 
 ### Runtime-Agnostic Architecture
 
-GenoType uses [Effect](https://effect.website/) as its internal standard library for file I/O, management of our native/WASM engine kernels, runtime control like interruption, and platform-specific operations. This architectural choice makes GenoType runtime-agnostic, running equivalently in Node.js, Bun, Deno, and the browser.
+GenoType uses [Effect](https://effect.website/) to manage I/O, native and WASM kernels, and interruption. The fluent sequence API stays the same while GenoType picks the backend for the host.
 
 ### Portable Scripting
 
-GenoType was designed with scripting in mind. As of 2026, the story for scripting in JavaScript and TypeScript is exceptionally good, a fact that is underappreciated in data science and bioinformatics. Runtimes like [Bun](https://bun.com/) and [Deno](https://deno.com/) can run standalone scripts, handling inline dependencies by default like how the Python manager [`uv` can handle Python dependencies](https://docs.astral.sh/uv/guides/scripts/#declaring-script-dependencies)--no need for virtual environments and dependency hell. Unlike Python scripts, Bun and Deno scripts also benefit from years of JavaScript runtime optimization. Most remarkably, Bun and Deno don't even require that the runtimes themselves are installed. Both runtimes can compile scripts [into portable standalone executables](https://bun.com/docs/bundler/executables) for most popular OS/CPU architecture targets, with ease of cross-compilation to rival Go or Zig.
+GenoType is designed for scripts as well as applications. With Node.js 26, you can run a TypeScript workflow directly with `node workflow.ts` once its npm dependencies are installed. Start with a small script to inspect a FASTQ file; keep the same fluent API when the workflow grows into a larger pipeline. See the [runnable examples](examples/) for complete scripts.
 
 ### Overall
 
-Be it for the bioinformatics in the browser, portable scripting, or backend data crunching, GenoType's goal is to enable users to write intricate, high-throughput pipelines of genomic data transformations and run them anywhere. Providing a composable, type-safe DSL for building portable, dependency-free bioinformatic processing programs is what GenoType is all about.
+Whether you're exploring sequences in the browser, writing a script, or building a backend pipeline, GenoType gives you a composable, type-safe DSL without requiring a separate bioinformatics CLI.
 
 ## Installation
 
 > [!WARNING]
-> GenoType is not published to npm yet. Installed-package support is still being qualified.
+> GenoType is not published to npm yet. The commands below are for the first release.
 
-The Linux x64 GNU npm addon requires an AVX2-capable CPU. It does not automatically select another backend on older Linux x64 CPUs.
+Start with the core package:
 
-## Development
-
-Install [mise](https://mise.jdx.dev/), rustup, and a native compiler toolchain (Xcode Command Line Tools on macOS or a C/C++ compiler and linker on Linux). From a clean checkout:
-
-```bash
-mise trust
-mise install
-mise run bootstrap
-mise run validate-full
+```sh
+npm install @genotype/core
 ```
 
-Run `mise tasks` to list the shared local and CI commands. After building, `mise run docs` generates TypeDoc and `mise run build-publish-artifacts` stages npm artifacts without publishing them.
+| Package             | Use it for                                                      |
+| ------------------- | --------------------------------------------------------------- |
+| `@genotype/core`    | FASTA, FASTQ, and alignment I/O; fluent sequence operations     |
+| `@genotype/tabular` | Sequence metrics, table pipelines, and CSV, TSV, or JSON export |
+| `@genotype/parquet` | Parquet export, column projection, and sequence round trips     |
 
-Builds and typechecks use TypeScript 7. TypeDoc and type-coverage still use the TypeScript 6 compiler API, so their copy is scoped to `tools/typescript-legacy`. For Effect diagnostics without patching the installed compiler, run `mise exec -- pnpm -C packages/core exec effect-tsgo tsc --noEmit -p tsconfig.test.json`.
+Install the extensions you need, then import them to register their fluent methods. For example, `import "@genotype/tabular"` enables `.toTabular()`; importing `@genotype/parquet` also registers the tabular methods.
+
+### Supported runtimes
+
+| Environment                   | First release                                                 |
+| ----------------------------- | ------------------------------------------------------------- |
+| Node.js 26, ESM               | All three packages                                            |
+| macOS arm64 and Linux x64 GNU | Native backend. Linux requires AVX2 and glibc 2.34 or newer.  |
+| Other Node targets            | WASM for supported core operations; Linux x64 musl is tested. |
+| Browser ESM                   | Core with WASM                                                |
+
+Spill-to-disk FASTQ sorting uses the native backend.
+
+### Release status
+
+GenoType's first release is `0.1.0`. Expect API changes during the `0.x` series. See [GitHub Releases](https://github.com/nrminor/genotype/releases) for release notes and assets once available.
 
 ## Real-World Examples
 
 For runnable scripts, see [`examples/`](examples/). Those examples are kept as standalone Node.js programs with small synthetic fixtures so they can double as both documentation and smoke tests for real workflows.
+
+- [Sort FASTQ larger than memory](examples/sort-fastq-by-sequence.ts), or [keep the best duplicate instead of the first](examples/choose-representatives.ts).
+- [Query sequence metrics in DuckDB](examples/fasta-to-tabular.ts), or [round-trip FASTQ through Parquet](examples/roundtrip-parquet.ts).
+- [Compare genetic codes and reading frames](examples/translate-sequences.ts), or [look for novel k-mer occurrences](examples/kmers-and-windows.ts).
 
 ### Quality Control Pipeline
 
@@ -85,9 +101,9 @@ const reads = parser.parseFile("SRR12345678.fastq.gz");
 
 // Build a comprehensive QC pipeline
 const qcStats = await seqops(reads)
-  // Step 1: Quality filtering
+  // Step 1: Trim low-quality tails and filter by mean Phred score
   .quality({
-    minScore: 20, // Phred score threshold
+    minScore: 20, // Mean Phred score threshold after trimming
     trim: true, // Enable quality trimming
     trimThreshold: 20, // Sliding window quality
     trimWindow: 4, // Window size
@@ -97,11 +113,8 @@ const qcStats = await seqops(reads)
     minLength: 35, // Minimum read length
     maxLength: 151, // Remove anomalously long reads
   })
-  // Step 3: Contamination screening
-  .filter({
-    pattern: /^[ACGTN]+$/, // Match this pattern against the ID or sequence
-    hasAmbiguous: false, // No ambiguous bases
-  })
+  // Step 3: Keep reads that contain only standard DNA bases
+  .filter((read) => /^[ACGT]+$/i.test(read.sequence.toString()))
   // Step 4: Calculate statistics
   .stats({ detailed: true });
 
@@ -109,7 +122,7 @@ console.log(`
 QC Report:
 - Sequences: ${qcStats.numSequences}
 - Total length: ${qcStats.totalLength}
-- Mean quality: ${qcStats.qualityStats?.meanQuality?.toFixed(1) ?? "N/A"}
+- Mean quality: ${qcStats.avgQuality?.toFixed(1) ?? "N/A"}
 - N50: ${qcStats.n50}
 - GC content: ${((qcStats.gcContent ?? 0) * 100).toFixed(1)}%
 `);
@@ -117,23 +130,23 @@ QC Report:
 
 ### Amplicon Extraction for Targeted Sequencing
 
-**Problem**: You need to extract specific amplicon regions from sequencing data using PCR primers, with support for long reads and biological validation.
+**Problem**: You need to extract specific amplicon regions from sequencing data using PCR primers, with support for long reads and sequence validation.
 
 ```typescript
-import { FastqParser, primer, seqops } from "@genotype/core";
+import { primer, seqops } from "@genotype/core";
 
 // Define primers with compile-time validation and IUPAC support
 const forwardPrimer = primer.literal("TCGTCGGCAGCGTCAGATGTGTATAAGAGACAG"); // Nextera adapter
 const reversePrimer = primer.literal("GTCTCGTGGGCTCGGAGATGTGTATAAGAGACAG"); // Nextera adapter
 
-// Simple amplicon extraction (90% use case)
-const basicAmplicons = await seqops(reads)
+// Simple amplicon extraction
+await seqops(reads)
   .amplicon(forwardPrimer, reversePrimer) // Extract between primers
   .filter({ minLength: 100, maxLength: 500 }) // Keep amplicons in the target length range
   .writeFasta("extracted_amplicons.fasta");
 
 // Advanced workflow with performance optimization for long reads
-const optimizedAmplicons = await seqops(nanoporeReads)
+await seqops(nanoporeReads)
   .quality({ minScore: 10 }) // Nanopore quality threshold
   .amplicon(forwardPrimer, reversePrimer, {
     maxMismatches: 2, // Allow sequencing errors
@@ -142,67 +155,33 @@ const optimizedAmplicons = await seqops(nanoporeReads)
     outputMismatches: true, // Include debugging info
   })
   .filter({ minLength: 200, maxLength: 800 }) // Target region length
-  .rmdup("sequence") // Remove PCR duplicates
-  .validate({ mode: "strict" }) // Biological validation
+  .rmdup({ by: "sequence", exact: true }) // Keep one record per identical sequence
+  .validate({ sequenceType: "dna", action: "reject" }) // Reject invalid DNA
   .writeFasta("validated_amplicons.fasta");
 
-// Real-world COVID-19 diagnostic example
-const covidResults = await seqops(new FastqParser().parseFile("covid_samples.fastq.gz"))
+// Summarize product lengths for a synthetic control
+const controlStats = await seqops(controlReads)
   .quality({ minScore: 20, trim: true })
-  .amplicon(
-    primer.literal("ACCAGGAACTAATCAGACAAG"), // N gene forward
-    primer.literal("CAAAGACCAATCCTACCATGAG"), // N gene reverse
-    3 // Allow for sequencing errors
-  )
-  .validate({ mode: "strict" })
+  .amplicon(controlForwardPrimer, controlReversePrimer)
+  .validate({ sequenceType: "dna", action: "reject" })
   .stats({ detailed: true });
 
-console.log(`Found ${covidResults.numSequences} COVID amplicons`);
+console.log(`Found ${controlStats.numSequences} control amplicons`);
 ```
 
-### CRISPR Guide RNA Design
+### Compare Local Sequence Patterns
 
-**Problem**: You need to design guide RNAs for CRISPR, filtering for optimal GC content and checking for off-target sites.
+**Problem**: Two sets of sequences can have similar overall GC content but different local patterns. Compare the k-mers they contain.
 
 ```typescript
-const potentialGuides = await seqops(sequences)
-  // Extract all possible 20bp guide sequences
-  .transform({
-    custom: (seq) => extractKmers(seq, 20),
-  })
+const backgroundKmers = await seqops(background)
+  .kmers(5) // Collect a typed set of distinct background 5-mers
+  .collectSet();
 
-  // Filter for optimal guide characteristics
-  .filter({
-    minGC: 40, // Minimum 40% GC
-    maxGC: 60, // Maximum 60% GC
-    pattern: /GG$/, // Must end with PAM-adjacent GG
-  })
-
-  // Remove guides with problematic sequences
-  .filter({
-    custom: (guide) => {
-      // No poly-T (terminates RNA pol III)
-      if (/TTTT/.test(guide.sequence)) return false;
-
-      // No extreme secondary structure
-      const mfe = calculateMFE(guide.sequence);
-      if (mfe < -10) return false;
-
-      return true;
-    },
-  })
-
-  // Check for off-targets in genome
-  .filter({
-    custom: async (guide) => {
-      const offTargets = await searchGenome(guide.sequence, { maxMismatches: 3 });
-      return offTargets.length === 1; // Only one hit within the mismatch threshold
-    },
-  })
-
-  .collect();
-
-console.log(`Found ${potentialGuides.length} suitable guide RNAs`);
+await seqops(candidates)
+  .kmers(5) // Keep the position of each candidate window
+  .filterBySet(backgroundKmers, { exclude: true }) // Drop windows found in the background
+  .writeFasta("novel-windows.fasta");
 ```
 
 ### Differential Expression Sample Prep
@@ -210,56 +189,52 @@ console.log(`Found ${potentialGuides.length} suitable guide RNAs`);
 **Problem**: RNA-seq data needs preprocessing before differential expression analysis.
 
 ```typescript
-const processedReads = await seqops(rnaseqReads)
-  // Remove adapter sequences
-  .clean({
-    removeAdapters: true,
-    adapters: ["AGATCGGAAGAGC", "AATGATACGGCGAC"],
-  })
-  // Filter rRNA contamination (using bloom filter for speed)
-  .filter({
-    custom: (seq) => !rRNABloomFilter.contains(seq.sequence),
-  })
-  // Remove low-complexity sequences
-  .filter({
-    custom: (seq) => calculateComplexity(seq.sequence) > 0.5,
-  })
-  // Remove duplicates
-  .rmdup("sequence")
-  // Convert to format for aligner
+await seqops(rnaseqReads)
+  // Trim low-quality tails before checking read length
+  .quality({ trim: true, trimThreshold: 20, trimWindow: 4 })
+  // Filter reads by length and base ambiguity without collapsing read counts
+  .filter({ minLength: 35, hasAmbiguous: false })
+  // Normalize case before writing FASTQ for the next tool
   .transform({ upperCase: true })
   .writeFastq("processed_rnaseq.fastq");
 ```
 
-### Viral Genome Assembly QC
+### Assembly QC
 
-**Problem**: Validate assembled viral genomes before submission to GenBank.
+**Problem**: Screen a draft assembly for short contigs and invalid base symbols, then summarize what passes. This is an input QC step, not a completeness check.
 
 ```typescript
 const validationReport = await seqops(assemblies)
-  // Check genome completeness
+  // Exclude contigs below the reporting cutoff
   .filter({
-    minLength: 29000, // SARS-CoV-2 minimum
-    maxLength: 30000, // SARS-CoV-2 maximum
+    minLength: 500,
   })
   // Validate sequence content
   .validate({
-    mode: "strict",
-    allowAmbiguous: true, // Some Ns acceptable
-    maxAmbiguous: 100, // But not too many
+    sequenceType: "dna",
+    allowAmbiguous: true, // Accept IUPAC ambiguity codes
     action: "reject", // Reject invalid sequences
   })
-  // Check for frameshifts in coding regions
-  .validate({
-    custom: async (seq) => {
-      const orfs = await findORFs(seq.sequence);
-      return orfs.every((orf) => orf.length % 3 === 0);
-    },
-  })
+  // Summarize the remaining contigs
   .stats({ detailed: true });
 
-console.log(`Validated ${validationReport.numSequences} genomes`);
+console.log(`${validationReport.numSequences} contigs passed QC`);
 console.log(
   `N50: ${validationReport.n50}, GC: ${((validationReport.gcContent ?? 0) * 100).toFixed(1)}%`
 );
 ```
+
+## Development
+
+Install [mise](https://mise.jdx.dev/), rustup, and a native compiler toolchain (Xcode Command Line Tools on macOS or a C/C++ compiler and linker on Linux). From a clean checkout:
+
+```bash
+mise trust
+mise install
+mise run bootstrap
+mise run validate-full
+```
+
+Run `mise tasks` to list the shared local and CI commands. After building, `mise run docs` generates TypeDoc and `mise run build-publish-artifacts` stages npm artifacts without publishing them.
+
+Builds and typechecks use TypeScript 7. TypeDoc and type-coverage still use the TypeScript 6 compiler API, so their copy is scoped to `tools/typescript-legacy`. For Effect diagnostics without patching the installed compiler, run `mise exec -- pnpm -C packages/core exec effect-tsgo tsc --noEmit -p tsconfig.test.json`.

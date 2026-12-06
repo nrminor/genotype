@@ -89,7 +89,11 @@
         } finally {
           backendRuntime.runPromise = runPromise;
         }
-        window.smoke = { kind, rows, retained, cleanup };
+        const left = seqops(new FastqParser().parseString("@z\nT\n+\n!\n@p/1\nC\n+\n!\n"));
+        const right = seqops(new FastqParser().parseString("@a\nA\n+\n!\n@p/2\nG\n+\n!\n"));
+        const pairs = [];
+        for await (const pair of left.pairs(right, { onUnpaired: "keep" }).sort()) pairs.push([pair.id, pair.r1?.id ?? null, pair.r2?.id ?? null]);
+        window.smoke = { kind, rows, retained, cleanup, pairs };
       } catch (error) {
         window.smoke = { error: String(error), errorTag: error?._tag };
       }

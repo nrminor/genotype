@@ -1,6 +1,6 @@
 [package]
 name = "genotype-engine"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 description = "Presentation-agnostic compute kernels for genotype bioinformatics library"
 
@@ -13,7 +13,7 @@ rayon = "1.11"
 sassy = { version = "0.2.1", default-features = false }
 smallvec = "1.15"
 spillover = { version = "1.0.0", optional = true }
-spillover-bio = { version = "1.0.0", optional = true }
+spillover-bio = { version = "1.1.0", optional = true }
 xxhash-rust = { version = "0.8", features = ["xxh3"] }
 flate2 = "1.1"
 libpairassembly = { version = "0.1.2", default-features = false }

@@ -17,7 +17,12 @@ import type {
   TranslateBatchOptions,
   ValidationMode,
 } from "./kernel-types";
-import type { FastqSequenceSortOptions, FindPatternBatchOptions, GrepBatchOptions } from "./types";
+import type {
+  FastqSequenceSortOptions,
+  PairSortOptions,
+  FindPatternBatchOptions,
+  GrepBatchOptions,
+} from "./types";
 import { BackendService, type NativeAddonLoadError, type NativeAddonNotFoundError } from "./common";
 import type { WasmInitializationError } from "./wasm";
 import { RuntimeEnvLayer } from "@genotype-ts/core/io/layers";
@@ -237,3 +242,7 @@ export const createFastaReaderFromBytes = (bytes: Uint8Array) =>
 /** Create a native FASTQ sequence sorter. */
 export const createFastqSequenceSorter = (options: FastqSequenceSortOptions) =>
   backendRuntime.runPromise(BackendService.use((b) => b.createFastqSequenceSorter(options)));
+
+/** Create a paired FASTQ sorter for one consumption. */
+export const createPairedSequenceSorter = (options: PairSortOptions) =>
+  backendRuntime.runPromise(BackendService.use((b) => b.createPairedSequenceSorter(options)));

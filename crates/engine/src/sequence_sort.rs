@@ -4,6 +4,8 @@
 mod external;
 mod memory;
 mod packed;
+mod pair_codec;
+pub use pair_codec::{PairBatch, PairedSequenceSorter};
 mod score;
 
 #[cfg(feature = "native-sequence-sort")]

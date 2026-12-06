@@ -68,6 +68,9 @@ export {
   // New semantic API types
   type FilterOptions,
   type PairOptions,
+  type PairSortOptions,
+  type PairWithOrphan,
+  type KeepPairOptions,
   type QualityOptions,
   SeqOps,
   type SequenceStats,
@@ -301,6 +304,6 @@ import { detectVariant } from "./formats";
 /**
  * Library version and metadata
  */
-export const VERSION = "0.1.0";
+export const VERSION = "0.2.0";
 export const SUPPORTED_FORMATS = ["fasta", "fastq", "bed", "sam", "bam"] as const;
 export const SUPPORTED_COMPRESSIONS = ["gzip", "zstd"] as const;

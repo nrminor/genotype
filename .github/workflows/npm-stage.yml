@@ -129,7 +129,7 @@ jobs:
           for package in engine-wasm engine-linux-x64-gnu engine-darwin-arm64 core tabular parquet; do
             echo "Staging @genotype-ts/$package"
             # Never retry a mutation automatically: a failed response may hide a successful stage.
-            if npm stage publish "candidate/genotype-ts-$package.tgz" \
+            if npm stage publish "./candidate/genotype-ts-$package.tgz" \
               --registry=https://registry.npmjs.org/ --access=public --tag=latest \
               --provenance --ignore-scripts --fetch-retries=0 --json \
               > "receipts/$package.stdout.json" 2> "receipts/$package.stderr.log"; then

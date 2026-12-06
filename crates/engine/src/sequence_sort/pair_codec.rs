@@ -5,17 +5,24 @@
 
 #[cfg(feature = "native-sequence-sort")]
 use spillover::codec::{Codec, CodecCursor, CodecWriter, EncodeRun, TakeOwned};
-use spillover::compare::Compare;
+use spillover::{compare::Compare, GetSize};
+
 #[cfg(feature = "native-sequence-sort")]
 use spillover_bio::codec::{DryIceCodec, OrphanPairCodec, OrphanPairCodecError};
 use spillover_bio::{sort::ORPHAN_PAIR_SEQUENCE_EXACT_ORDER, ReadPair, SeqRecord, SeqRecordView};
+
 #[cfg(feature = "native-sequence-sort")]
 use std::io::{Read, Write};
-use std::{cmp::Ordering, ops::Range};
+use std::{
+    cmp::Ordering,
+    ops::Range,
+    task::{Context, Poll, Waker},
+};
 
 type RawPair = ReadPair<SeqRecord, Option<SeqRecord>>;
+
 #[cfg(feature = "native-sequence-sort")]
-type Inner = OrphanPairCodec<DryIceCodec>;
+type RawOrphanPairCodec = OrphanPairCodec<DryIceCodec>;
 
 #[derive(Debug)]
 pub(super) enum PairCodecError {
@@ -23,6 +30,7 @@ pub(super) enum PairCodecError {
     Spill(OrphanPairCodecError),
     InvalidFrame,
 }
+
 impl std::fmt::Display for PairCodecError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -32,7 +40,9 @@ impl std::fmt::Display for PairCodecError {
         }
     }
 }
+
 impl std::error::Error for PairCodecError {}
+
 #[cfg(feature = "native-sequence-sort")]
 impl From<OrphanPairCodecError> for PairCodecError {
     fn from(e: OrphanPairCodecError) -> Self {
@@ -45,13 +55,14 @@ impl From<OrphanPairCodecError> for PairCodecError {
 // 1: Phred+64, 2: Solexa). The leading record additionally carries u32 pair ID
 // length, pair ID, and one byte identifying the original leading side.
 #[derive(Debug)]
-struct Metadata {
+struct ReadFrameMetadata {
     id: Range<usize>,
     description: Option<Range<usize>>,
     encoding: u8,
     pair_id: Option<Range<usize>>,
     side: Option<u8>,
 }
+
 fn take_field(frame: &[u8], offset: &mut usize) -> Option<Range<usize>> {
     let end = offset.checked_add(4)?;
     let len = u32::from_le_bytes(frame.get(*offset..end)?.try_into().ok()?) as usize;
@@ -61,7 +72,8 @@ fn take_field(frame: &[u8], offset: &mut usize) -> Option<Range<usize>> {
     *offset = end;
     Some(start..end)
 }
-fn parse_frame(frame: &[u8], leading: bool) -> Option<Metadata> {
+
+fn parse_frame(frame: &[u8], leading: bool) -> Option<ReadFrameMetadata> {
     let mut offset = 0;
     let id = take_field(frame, &mut offset)?;
     let presence = *frame.get(offset)?;
@@ -72,11 +84,13 @@ fn parse_frame(frame: &[u8], leading: bool) -> Option<Metadata> {
         1 => Some(description),
         _ => return None,
     };
+
     let encoding = *frame.get(offset)?;
     offset += 1;
     if encoding > 2 {
         return None;
     }
+
     let (pair_id, side) = if leading {
         let id = take_field(frame, &mut offset)?;
         let side = *frame.get(offset)?;
@@ -88,7 +102,8 @@ fn parse_frame(frame: &[u8], leading: bool) -> Option<Metadata> {
     } else {
         (None, None)
     };
-    (offset == frame.len()).then_some(Metadata {
+
+    (offset == frame.len()).then_some(ReadFrameMetadata {
         id,
         description,
         encoding,
@@ -99,9 +114,10 @@ fn parse_frame(frame: &[u8], leading: bool) -> Option<Metadata> {
 
 pub(super) struct CheckedPair {
     raw: RawPair,
-    first: Metadata,
-    second: Option<Metadata>,
+    first: ReadFrameMetadata,
+    second: Option<ReadFrameMetadata>,
 }
+
 impl CheckedPair {
     fn new(raw: RawPair) -> Result<Self, PairCodecError> {
         if raw.r1().sequence().len() != raw.r1().quality().len()
@@ -112,18 +128,21 @@ impl CheckedPair {
         {
             return Err(PairCodecError::InvalidFrame);
         }
+
         let first = parse_frame(raw.r1().name(), true).ok_or(PairCodecError::InvalidFrame)?;
         let second = raw
             .r2()
             .as_ref()
             .map(|read| parse_frame(read.name(), false).ok_or(PairCodecError::InvalidFrame))
             .transpose()?;
+
         // A complete pair must lead with the original R1.
         if second.is_some() && first.side != Some(0) {
             return Err(PairCodecError::InvalidFrame);
         }
         Ok(Self { raw, first, second })
     }
+
     fn view(&self) -> ReadPair<SeqRecordView<'_>, Option<SeqRecordView<'_>>> {
         let first = self.raw.r1();
         let first = SeqRecordView::new(
@@ -131,6 +150,7 @@ impl CheckedPair {
             first.sequence(),
             first.quality(),
         );
+
         let second = self
             .raw
             .r2()
@@ -143,15 +163,16 @@ impl CheckedPair {
                     read.quality(),
                 )
             });
+
         match ReadPair::from_optional_mates(Some(first), second) {
             Some(pair) => pair,
             None => unreachable!("a checked pair always has a leading mate"),
         }
     }
 }
+
 impl spillover::GetSize for CheckedPair {
     fn get_heap_size(&self) -> usize {
-        use spillover::GetSize;
         self.raw
             .r1()
             .get_heap_size()
@@ -159,34 +180,48 @@ impl spillover::GetSize for CheckedPair {
     }
 }
 
-pub(super) struct PairOrder {
-    pub descending: bool,
+pub(super) enum PairOrder {
+    Ascending,
+    Descending,
 }
+
+impl PairOrder {
+    fn from_descending(descending: bool) -> Self {
+        if descending {
+            Self::Descending
+        } else {
+            Self::Ascending
+        }
+    }
+}
+
 impl Compare<CheckedPair> for PairOrder {
     fn compare(&self, a: &CheckedPair, b: &CheckedPair) -> Ordering {
         let order = ORPHAN_PAIR_SEQUENCE_EXACT_ORDER.compare(&a.view(), &b.view());
-        if self.descending {
-            order.reverse()
-        } else {
-            order
+        match self {
+            Self::Ascending => order,
+            Self::Descending => order.reverse(),
         }
     }
 }
 
 #[derive(Clone, Copy)]
 #[cfg(feature = "native-sequence-sort")]
-pub(super) struct PairCodec(Inner);
+pub(super) struct PairCodec(RawOrphanPairCodec);
+
 #[cfg(feature = "native-sequence-sort")]
 impl Default for PairCodec {
     fn default() -> Self {
         Self(OrphanPairCodec::new(DryIceCodec::new()))
     }
 }
+
 #[cfg(feature = "native-sequence-sort")]
 pub(super) struct PairCursor<R: Read> {
-    inner: <Inner as Codec>::Cursor<R>,
+    inner: <RawOrphanPairCodec as Codec>::Cursor<R>,
     current: Option<CheckedPair>,
 }
+
 #[cfg(feature = "native-sequence-sort")]
 impl<R: Read> CodecCursor for PairCursor<R> {
     type Record = CheckedPair;
@@ -203,6 +238,7 @@ impl<R: Read> CodecCursor for PairCursor<R> {
         self.current = Some(CheckedPair::new(raw)?);
         Ok(true)
     }
+
     fn with_current<T>(
         &mut self,
         visit: impl FnOnce(&CheckedPair) -> T,
@@ -210,6 +246,7 @@ impl<R: Read> CodecCursor for PairCursor<R> {
         Ok(self.current.as_ref().map(visit))
     }
 }
+
 #[cfg(feature = "native-sequence-sort")]
 impl<R: Read> TakeOwned for PairCursor<R> {
     type Owned = CheckedPair;
@@ -217,6 +254,7 @@ impl<R: Read> TakeOwned for PairCursor<R> {
         Ok(self.current.take())
     }
 }
+
 #[cfg(feature = "native-sequence-sort")]
 impl Codec for PairCodec {
     type Error = PairCodecError;
@@ -228,29 +266,32 @@ impl Codec for PairCodec {
         })
     }
 }
+
 #[cfg(all(test, feature = "native-sequence-sort"))]
 static WRITERS_CREATED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 #[cfg(feature = "native-sequence-sort")]
-pub(super) struct PairWriter<W: Write>(<Inner as EncodeRun<RawPair>>::Writer<W>);
+pub(super) struct PairWriter<W: Write>(<RawOrphanPairCodec as EncodeRun<RawPair>>::Writer<W>);
+
 #[cfg(feature = "native-sequence-sort")]
 impl<W: Write> CodecWriter<CheckedPair> for PairWriter<W> {
     type Error = PairCodecError;
     fn write(&mut self, item: &CheckedPair) -> Result<(), Self::Error> {
         self.0.write(&item.raw).map_err(Into::into)
     }
+
     fn finish(self) -> Result<(), Self::Error> {
-        <<Inner as EncodeRun<RawPair>>::Writer<W> as CodecWriter<RawPair>>::finish(self.0)
-            .map_err(Into::into)
+        CodecWriter::<RawPair>::finish(self.0).map_err(Into::into)
     }
 }
+
 #[cfg(feature = "native-sequence-sort")]
 impl EncodeRun<CheckedPair> for PairCodec {
     type Writer<W: Write> = PairWriter<W>;
     fn writer<W: Write>(&self, dest: W) -> Self::Writer<W> {
         #[cfg(test)]
         WRITERS_CREATED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        PairWriter(<Inner as EncodeRun<RawPair>>::writer(&self.0, dest))
+        PairWriter(EncodeRun::<RawPair>::writer(&self.0, dest))
     }
 }
 
@@ -271,6 +312,7 @@ mod tests {
         );
         dst.extend_from_slice(value);
     }
+
     fn frame(id: &[u8], desc: Option<&[u8]>, pair: Option<(&[u8], u8)>) -> Vec<u8> {
         let mut result = Vec::new();
         field(&mut result, id);
@@ -283,24 +325,23 @@ mod tests {
         }
         result
     }
+
     fn row(id: &[u8], desc: Option<&[u8]>, side: u8) -> CheckedPair {
         let name = frame(id, desc, Some((b"normalized", side)));
         let raw = ReadPair::from_optional_mates(Some(SeqRecord::new(name, b"A", b"!")), None)
             .expect("valid paired sort fixture");
         CheckedPair::new(raw).expect("valid paired sort fixture")
     }
+
     #[test]
     fn rejects_invalid_spill_frame_at_cursor_ingress() {
         let codec = PairCodec::default();
         let raw = ReadPair::from_optional_mates(Some(SeqRecord::new(b"bad", b"A", b"!")), None)
             .expect("valid paired sort fixture");
         let mut bytes = Vec::new();
-        let mut writer = <Inner as EncodeRun<RawPair>>::writer(&codec.0, &mut bytes);
+        let mut writer = EncodeRun::<RawPair>::writer(&codec.0, &mut bytes);
         writer.write(&raw).expect("valid paired sort fixture");
-        <<Inner as EncodeRun<RawPair>>::Writer<&mut Vec<u8>> as CodecWriter<RawPair>>::finish(
-            writer,
-        )
-        .expect("valid paired sort fixture");
+        CodecWriter::<RawPair>::finish(writer).expect("valid paired sort fixture");
         let mut cursor = codec
             .cursor(Cursor::new(bytes))
             .expect("valid paired sort fixture");
@@ -309,13 +350,14 @@ mod tests {
             Err(PairCodecError::InvalidFrame)
         ));
     }
+
     #[test]
     fn spill_round_trip_sorts_original_ids_and_keeps_metadata() {
         WRITERS_CREATED.store(0, std::sync::atomic::Ordering::Relaxed);
         let mut config = MergeConfig::default();
         config.max_fan_in = FanIn::new(2).expect("valid paired sort fixture");
         let mut sorter = Builder::new()
-            .order(PairOrder { descending: false })
+            .order(PairOrder::Ascending)
             .codec(PairCodec::default())
             .max_buffer_items(1)
             .merge_config(config)
@@ -369,6 +411,14 @@ mod tests {
     }
 
     #[test]
+    fn pair_order_reverses_original_id_order() {
+        let a = row(b"a", None, 0);
+        let z = row(b"z", None, 0);
+        assert_eq!(PairOrder::Ascending.compare(&a, &z), Ordering::Less);
+        assert_eq!(PairOrder::Descending.compare(&a, &z), Ordering::Greater);
+    }
+
+    #[test]
     fn exact_ties_ignore_description_pair_id_and_encoding() {
         let first = row(b"same", Some(b"first"), 0);
         let mut other_name = frame(b"same", Some(b"different"), Some((b"other-pair", 0)));
@@ -380,11 +430,11 @@ mod tests {
         )
         .expect("checked fixture");
         assert_eq!(
-            PairOrder { descending: false }.compare(&first, &other),
+            PairOrder::Ascending.compare(&first, &other),
             Ordering::Equal
         );
         assert_eq!(
-            PairOrder { descending: true }.compare(&first, &other),
+            PairOrder::Descending.compare(&first, &other),
             Ordering::Equal
         );
     }
@@ -499,6 +549,7 @@ impl PairBatch {
         if self.r2.count != self.r1.count || self.pair_id_offsets.len() != expected {
             return Err(bad());
         }
+
         let mut cols = vec![(&self.pair_id_data, &self.pair_id_offsets)];
         for mate in [&self.r1, &self.r2] {
             cols.extend([
@@ -517,6 +568,7 @@ impl PairBatch {
                 return Err(bad());
             }
         }
+
         for flags in [
             &self.r1_present,
             &self.r2_present,
@@ -530,6 +582,7 @@ impl PairBatch {
         if self.r1_encoding.len() != count || self.r2_encoding.len() != count {
             return Err(bad());
         }
+
         let payload = self
             .pair_id_data
             .len()
@@ -550,6 +603,7 @@ impl PairBatch {
         if count > 8192 || (count > 1 && payload > 4 * 1024 * 1024) {
             return Err(bad());
         }
+
         for i in 0..count {
             if self.r1_present[i] == 0 && self.r2_present[i] == 0 {
                 return Err(bad());
@@ -654,7 +708,7 @@ impl CheckedPair {
     }
 
     fn output_bytes(&self) -> usize {
-        let size = |read: &SeqRecord, meta: &Metadata| {
+        let size = |read: &SeqRecord, meta: &ReadFrameMetadata| {
             meta.id
                 .len()
                 .saturating_add(meta.description.as_ref().map_or(0, Range::len))
@@ -674,7 +728,7 @@ impl CheckedPair {
     }
 
     fn append_to(&self, batch: &mut PairBatch) -> Result<usize, crate::EngineError> {
-        fn fields<'a>(read: &'a SeqRecord, meta: &Metadata) -> [&'a [u8]; 4] {
+        fn fields<'a>(read: &'a SeqRecord, meta: &ReadFrameMetadata) -> [&'a [u8]; 4] {
             let name = read.name();
             [
                 &name[meta.id.clone()],
@@ -840,7 +894,6 @@ impl PairedSequenceSorter {
     }
 
     fn advance(&mut self, command: PairCommand) -> Result<Option<PairBatch>, crate::EngineError> {
-        use std::task::{Context, Poll, Waker};
         let traversal = self.traversal.as_mut().ok_or_else(pair_lifecycle_error)?;
         self.exchange.borrow_mut().command = Some(command);
         match traversal
@@ -933,7 +986,7 @@ async fn pair_traversal(
         let mut merge = spillover::merge::MergeConfig::default();
         merge.temp_dir = temp_dir;
         let mut sorter = spillover::sorter::Builder::new()
-            .order(PairOrder { descending })
+            .order(PairOrder::from_descending(descending))
             .codec(PairCodec::default())
             .memory_budget(budget)
             .merge_config(merge)
@@ -945,7 +998,7 @@ async fn pair_traversal(
     #[cfg(not(feature = "native-sequence-sort"))]
     let _ = external;
     let mut sorter = spillover::InMemoryBuilder::new()
-        .sort_by(PairOrder { descending })
+        .sort_by(PairOrder::from_descending(descending))
         .build::<CheckedPair>();
     ingest(&exchange, |row| sorter.push(row).map_err(super::sort_error)).await?;
     drain(
@@ -986,6 +1039,7 @@ mod engine_roundtrip {
         }
         b
     }
+
     fn exercise(mut sorter: PairedSequenceSorter) {
         sorter.push_batch(fixture()).expect("push");
         sorter.finish_input().expect("finish");
@@ -1001,15 +1055,18 @@ mod engine_roundtrip {
         assert!(sorter.read_batch(1).expect("EOF").is_none());
         sorter.close();
     }
+
     #[test]
     fn memory_lifecycle() {
         exercise(PairedSequenceSorter::memory(false));
     }
+
     #[test]
     #[cfg(feature = "native-sequence-sort")]
     fn external_lifecycle() {
         exercise(PairedSequenceSorter::external(false, 1, None));
     }
+
     #[test]
     fn rejects_malformed_columns_and_oversized_batch() {
         let mut b = fixture();

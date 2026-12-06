@@ -1,10 +1,11 @@
+import type * as BackendService from "@genotype-ts/core/backend/service";
 import { beforeEach, expect, test, vi } from "vitest";
 import { createFastqRecord } from "@genotype-ts/core/constructors";
 import { SeqOps } from "@genotype-ts/core/operations";
 
 const mocks = vi.hoisted(() => ({ create: vi.fn() }));
 vi.mock("@genotype-ts/core/backend/service", async (original) => {
-  const service = await original<typeof import("@genotype-ts/core/backend/service")>();
+  const service = await original<typeof BackendService>();
   return { ...service, createPairedSequenceSorter: mocks.create };
 });
 const read = () =>

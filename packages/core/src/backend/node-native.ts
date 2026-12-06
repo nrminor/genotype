@@ -45,6 +45,7 @@ import type {
   FastqSequenceSortOptions,
   FastqSequenceSorterHandle,
   PairBatch,
+  PairSortOptions,
   PairedSequenceSorterHandle,
   FastqReaderHandle,
   FastqWriterHandle,
@@ -322,79 +323,146 @@ interface NativePairBatch {
   r1: NativeFastqBatch;
   r2: NativeFastqBatch;
 }
+
 interface NativePairSorter {
   pushBatch(batch: NativePairBatch): Promise<void>;
   finishInput(): Promise<void>;
   readBatch(limit: number): Promise<NativePairBatch | null>;
   close(): Promise<void>;
 }
+
 interface NativePairSorterModule {
   PairedFastqSequenceSorter: {
     create(descending: boolean, memory: boolean, budget?: number, dir?: string): NativePairSorter;
   };
 }
-function nativePairBatch(batch: PairBatch): NativePairBatch {
-  const mate = (b: FastqBatch): NativeFastqBatch => ({
-    count: b.count,
-    nameData: Buffer.from(b.nameData),
-    nameOffsets: Array.from(b.nameOffsets),
-    descriptionData: Buffer.from(b.descriptionData),
-    descriptionOffsets: Array.from(b.descriptionOffsets),
-    sequenceData: Buffer.from(b.sequenceData),
-    sequenceOffsets: Array.from(b.sequenceOffsets),
-    qualityData: Buffer.from(b.qualityData),
-    qualityOffsets: Array.from(b.qualityOffsets),
-  });
+
+function toNativeFastqBatch(batch: FastqBatch): NativeFastqBatch {
   return {
-    pairIdData: Buffer.from(batch.pairIdData),
+    count: batch.count,
+    nameData: toBufferView(batch.nameData),
+    nameOffsets: Array.from(batch.nameOffsets),
+    descriptionData: toBufferView(batch.descriptionData),
+    descriptionOffsets: Array.from(batch.descriptionOffsets),
+    sequenceData: toBufferView(batch.sequenceData),
+    sequenceOffsets: Array.from(batch.sequenceOffsets),
+    qualityData: toBufferView(batch.qualityData),
+    qualityOffsets: Array.from(batch.qualityOffsets),
+  };
+}
+
+function toNativePairBatch(batch: PairBatch): NativePairBatch {
+  return {
+    pairIdData: toBufferView(batch.pairIdData),
     pairIdOffsets: Array.from(batch.pairIdOffsets),
-    r1Present: Buffer.from(batch.r1Present),
-    r2Present: Buffer.from(batch.r2Present),
-    r1DescriptionPresent: Buffer.from(batch.r1DescriptionPresent),
-    r2DescriptionPresent: Buffer.from(batch.r2DescriptionPresent),
-    r1Encoding: Buffer.from(batch.r1Encoding),
-    r2Encoding: Buffer.from(batch.r2Encoding),
-    r1: mate(batch.r1),
-    r2: mate(batch.r2),
+    r1Present: toBufferView(batch.r1Present),
+    r2Present: toBufferView(batch.r2Present),
+    r1DescriptionPresent: toBufferView(batch.r1DescriptionPresent),
+    r2DescriptionPresent: toBufferView(batch.r2DescriptionPresent),
+    r1Encoding: toBufferView(batch.r1Encoding),
+    r2Encoding: toBufferView(batch.r2Encoding),
+    r1: toNativeFastqBatch(batch.r1),
+    r2: toNativeFastqBatch(batch.r2),
   };
 }
-function corePairBatch(b: NativePairBatch): PairBatch {
-  const mate = (m: NativeFastqBatch): FastqBatch => ({
-    ...m,
-    nameOffsets: Uint32Array.from(m.nameOffsets),
-    descriptionOffsets: Uint32Array.from(m.descriptionOffsets),
-    sequenceOffsets: Uint32Array.from(m.sequenceOffsets),
-    qualityOffsets: Uint32Array.from(m.qualityOffsets),
-  });
-  return { ...b, pairIdOffsets: Uint32Array.from(b.pairIdOffsets), r1: mate(b.r1), r2: mate(b.r2) };
-}
-function wrapPairSorter(sorter: NativePairSorter): PairedSequenceSorterHandle {
-  let busy = false;
-  let closed = false;
-  const run = async <T>(operation: () => Promise<T>): Promise<T> => {
-    if (closed) throw new Error("paired sorter is closed");
-    if (busy) throw new Error("paired sorter operation already in flight");
-    busy = true;
-    try {
-      return await operation();
-    } finally {
-      busy = false;
-    }
-  };
+
+function fromNativeFastqBatch(batch: NativeFastqBatch): FastqBatch {
   return {
-    pushBatch: (batch) => run(() => sorter.pushBatch(nativePairBatch(batch))),
-    finishInput: () => run(() => sorter.finishInput()),
-    readBatch: (limit) =>
-      run(async () => {
-        const batch = await sorter.readBatch(limit);
-        return batch === null ? null : corePairBatch(batch);
-      }),
-    async close() {
-      if (closed) throw new Error("paired sorter is closed");
-      closed = true;
-      await sorter.close();
-    },
+    count: batch.count,
+    nameData: batch.nameData,
+    nameOffsets: Uint32Array.from(batch.nameOffsets),
+    descriptionData: batch.descriptionData,
+    descriptionOffsets: Uint32Array.from(batch.descriptionOffsets),
+    sequenceData: batch.sequenceData,
+    sequenceOffsets: Uint32Array.from(batch.sequenceOffsets),
+    qualityData: batch.qualityData,
+    qualityOffsets: Uint32Array.from(batch.qualityOffsets),
   };
+}
+
+function fromNativePairBatch(batch: NativePairBatch): PairBatch {
+  return {
+    pairIdData: batch.pairIdData,
+    pairIdOffsets: Uint32Array.from(batch.pairIdOffsets),
+    r1Present: batch.r1Present,
+    r2Present: batch.r2Present,
+    r1DescriptionPresent: batch.r1DescriptionPresent,
+    r2DescriptionPresent: batch.r2DescriptionPresent,
+    r1Encoding: batch.r1Encoding,
+    r2Encoding: batch.r2Encoding,
+    r1: fromNativeFastqBatch(batch.r1),
+    r2: fromNativeFastqBatch(batch.r2),
+  };
+}
+
+class NativePairSortSession implements PairedSequenceSorterHandle {
+  readonly #sorter: NativePairSorter;
+  #state: "idle" | "running" | "closed" = "idle";
+
+  private constructor(sorter: NativePairSorter) {
+    this.#sorter = sorter;
+  }
+
+  static open(module: NativePairSorterModule, options: PairSortOptions): NativePairSortSession {
+    const sorter = module.PairedFastqSequenceSorter.create(
+      options.order === "desc",
+      options.mode === "memory",
+      options.memoryBudget,
+      options.tempDir
+    );
+
+    return new NativePairSortSession(sorter);
+  }
+
+  async pushBatch(batch: PairBatch): Promise<void> {
+    this.#beginOperation();
+
+    try {
+      // Rust snapshots these views synchronously before submitting worker-owned data.
+      await this.#sorter.pushBatch(toNativePairBatch(batch));
+    } finally {
+      this.#finishOperation();
+    }
+  }
+
+  async finishInput(): Promise<void> {
+    this.#beginOperation();
+
+    try {
+      await this.#sorter.finishInput();
+    } finally {
+      this.#finishOperation();
+    }
+  }
+
+  async readBatch(limit: number): Promise<PairBatch | null> {
+    this.#beginOperation();
+
+    try {
+      const batch = await this.#sorter.readBatch(limit);
+      return batch === null ? null : fromNativePairBatch(batch);
+    } finally {
+      this.#finishOperation();
+    }
+  }
+
+  async close(): Promise<void> {
+    if (this.#state === "closed") throw new Error("paired sorter is closed");
+
+    this.#state = "closed";
+    await this.#sorter.close();
+  }
+
+  #beginOperation(): void {
+    if (this.#state === "closed") throw new Error("paired sorter is closed");
+    if (this.#state === "running") throw new Error("paired sorter operation already in flight");
+
+    this.#state = "running";
+  }
+
+  #finishOperation(): void {
+    if (this.#state === "running") this.#state = "idle";
+  }
 }
 
 interface NativeFastqSequenceSorterModule {
@@ -894,15 +962,7 @@ function buildFromKernel(
       pairSorterMod === undefined
         ? unavailable("createPairedSequenceSorter")
         : Effect.try({
-            try: () =>
-              wrapPairSorter(
-                pairSorterMod.PairedFastqSequenceSorter.create(
-                  options.order === "desc",
-                  options.mode === "memory",
-                  options.memoryBudget,
-                  options.tempDir
-                )
-              ),
+            try: () => NativePairSortSession.open(pairSorterMod, options),
             catch: (e) => classifyEngineError("createPairedSequenceSorter", e),
           }),
     createFastqSequenceSorter: (options: FastqSequenceSortOptions) =>

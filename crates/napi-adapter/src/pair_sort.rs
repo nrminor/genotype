@@ -12,9 +12,10 @@ use napi_derive::napi;
 use std::{
     cell::RefCell,
     collections::HashMap,
+    mem::DropGuard,
     path::PathBuf,
     rc::Rc,
-    sync::{mpsc, Arc, Condvar, Mutex, PoisonError, Weak},
+    sync::{mpsc, Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak},
     thread,
 };
 
@@ -31,6 +32,7 @@ pub struct PairBatch {
     pub r1: FastqBatch,
     pub r2: FastqBatch,
 }
+
 fn input_fastq(b: FastqBatch) -> EngineFastqBatch {
     EngineFastqBatch {
         count: b.count,
@@ -44,6 +46,7 @@ fn input_fastq(b: FastqBatch) -> EngineFastqBatch {
         quality_offsets: b.quality_offsets,
     }
 }
+
 impl From<PairBatch> for EnginePairBatch {
     fn from(b: PairBatch) -> Self {
         Self {
@@ -60,6 +63,7 @@ impl From<PairBatch> for EnginePairBatch {
         }
     }
 }
+
 impl From<EnginePairBatch> for PairBatch {
     fn from(b: EnginePairBatch) -> Self {
         Self {
@@ -76,27 +80,79 @@ impl From<EnginePairBatch> for PairBatch {
         }
     }
 }
+
 type Response = Either<(), Option<PairBatch>>;
 type Resolver = Box<dyn FnOnce(Env) -> napi::Result<Response> + Send>;
 type Reply = JsDeferred<Response, Resolver>;
+
 enum Command {
     Push(Box<EnginePairBatch>, Reply),
     Finish(Reply),
     Read(u32, Reply),
     Close(Option<Reply>),
 }
+
 enum Completion {
     Open,
     Close(Option<Reply>),
 }
+
 fn unsent(error: mpsc::TrySendError<Command>) -> Command {
     match error {
         mpsc::TrySendError::Full(command) | mpsc::TrySendError::Disconnected(command) => command,
     }
 }
 
-type EnvironmentWorkers = Rc<RefCell<Vec<Weak<Worker>>>>;
-thread_local! { static WORKERS: RefCell<HashMap<usize, EnvironmentWorkers>> = RefCell::default(); }
+#[derive(Default)]
+struct EnvironmentWorkers {
+    active: RefCell<Vec<Weak<Worker>>>,
+}
+
+impl EnvironmentWorkers {
+    fn for_env(env: Env) -> napi::Result<Rc<Self>> {
+        let key = env.raw().addr();
+        WORKERS.with(|workers| {
+            if let Some(active) = workers.borrow().get(&key) {
+                return Ok(Rc::clone(active));
+            }
+
+            let active = Rc::new(Self::default());
+            env.add_env_cleanup_hook(Rc::clone(&active), move |active| {
+                let _ = WORKERS.try_with(|workers| workers.borrow_mut().remove(&key));
+                active.drain();
+            })?;
+
+            workers.borrow_mut().insert(key, Rc::clone(&active));
+            Ok(active)
+        })
+    }
+
+    fn track(&self, worker: &Arc<Worker>) {
+        let mut active = self.active.borrow_mut();
+        active.retain(|worker| worker.upgrade().is_some_and(|worker| !worker.is_stopped()));
+
+        active.push(Arc::downgrade(worker));
+    }
+
+    fn drain(&self) {
+        let workers: Vec<_> = self
+            .active
+            .borrow_mut()
+            .drain(..)
+            .filter_map(|worker| worker.upgrade())
+            .collect();
+        for worker in &workers {
+            worker.terminate_for_environment();
+        }
+
+        for worker in workers {
+            worker.wait_stopped();
+        }
+    }
+}
+
+thread_local! { static WORKERS: RefCell<HashMap<usize, Rc<EnvironmentWorkers>>> = RefCell::default(); }
+
 #[derive(Default, PartialEq, Eq)]
 enum RequestState {
     #[default]
@@ -104,6 +160,7 @@ enum RequestState {
     Running,
     AwaitingReply,
 }
+
 #[derive(Default)]
 struct WorkerState {
     request: RequestState,
@@ -111,28 +168,50 @@ struct WorkerState {
     stopped: bool,
     close_reply: Option<Reply>,
 }
+
 struct Worker {
     sender: mpsc::SyncSender<Command>,
     state: Mutex<WorkerState>,
     changed: Condvar,
 }
+
 impl Worker {
+    fn lock_state(&self) -> MutexGuard<'_, WorkerState> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn is_stopped(&self) -> bool {
+        self.lock_state().stopped
+    }
+
+    fn wait_stopped(&self) {
+        let mut state = self.lock_state();
+        while !state.stopped {
+            state = self
+                .changed
+                .wait(state)
+                .unwrap_or_else(PoisonError::into_inner);
+        }
+    }
+
     fn reserve(&self) -> napi::Result<()> {
-        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut state = self.lock_state();
         if state.closing || state.stopped {
             return Err(Error::from_reason("paired sorter is closed"));
         }
+
         if state.request != RequestState::Idle {
             return Err(Error::from_reason(
                 "paired sorter operation already in flight",
             ));
         }
+
         state.request = RequestState::Running;
         Ok(())
     }
 
     fn complete_operation(&self) -> Completion {
-        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut state = self.lock_state();
         state.request = RequestState::AwaitingReply;
         if state.closing {
             Completion::Close(state.close_reply.take())
@@ -142,26 +221,58 @@ impl Worker {
     }
 
     fn release_busy(&self) {
-        self.state
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .request = RequestState::Idle;
+        self.lock_state().request = RequestState::Idle;
+    }
+
+    fn send_close(&self, reply: Option<Reply>) {
+        let Err(error) = self.sender.try_send(Command::Close(reply)) else {
+            return;
+        };
+        let Command::Close(Some(reply)) = unsent(error) else {
+            return;
+        };
+        reply.reject(Error::from_reason("paired sorter is closed"));
     }
 
     fn cancel_reservation(&self) {
         let completion = self.complete_operation();
         self.release_busy();
-        if let Completion::Close(reply) = completion {
-            if let Err(error) = self.sender.try_send(Command::Close(reply)) {
-                if let Command::Close(Some(reply)) = unsent(error) {
-                    reply.reject(Error::from_reason("paired sorter is closed"));
-                }
+
+        let Completion::Close(reply) = completion else {
+            return;
+        };
+        self.send_close(reply);
+    }
+
+    fn close<'a>(&self, env: &'a Env) -> napi::Result<Object<'a>> {
+        {
+            let state = self.lock_state();
+            if state.closing || state.stopped {
+                return Err(Error::from_reason("paired sorter is closed"));
             }
         }
+
+        let (reply, promise) = env.create_deferred::<Response, Resolver>()?;
+        let mut state = self.lock_state();
+        if state.closing || state.stopped {
+            drop(state);
+            reply.reject(Error::from_reason("paired sorter is closed"));
+            return Ok(promise);
+        }
+
+        state.closing = true;
+        if state.request == RequestState::Running {
+            state.close_reply = Some(reply);
+            return Ok(promise);
+        }
+
+        drop(state);
+        self.send_close(Some(reply));
+        Ok(promise)
     }
 
     fn request_shutdown(&self) {
-        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut state = self.lock_state();
         if state.closing || state.stopped {
             return;
         }
@@ -172,7 +283,7 @@ impl Worker {
     }
 
     fn terminate_for_environment(&self) {
-        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut state = self.lock_state();
         if state.stopped {
             return;
         }
@@ -182,48 +293,130 @@ impl Worker {
         let _ = self.sender.try_send(Command::Close(None));
     }
 
-    fn register(self: &Arc<Self>, env: &Env) -> napi::Result<()> {
-        let key = env.raw().addr();
-        WORKERS.with(|workers| {
-            let mut workers = workers.borrow_mut();
-            let active = if let Some(active) = workers.get(&key) {
-                Rc::clone(active)
-            } else {
-                let active = EnvironmentWorkers::default();
-                env.add_env_cleanup_hook(Rc::clone(&active), move |active| {
-                    for worker in active.borrow().iter().filter_map(Weak::upgrade) {
-                        worker.terminate_for_environment();
-                        let mut state = worker.state.lock().unwrap_or_else(PoisonError::into_inner);
-                        while !state.stopped {
-                            state = worker
-                                .changed
-                                .wait(state)
-                                .unwrap_or_else(PoisonError::into_inner);
-                        }
-                    }
-                    let _ = WORKERS.try_with(|workers| workers.borrow_mut().remove(&key));
-                })?;
-                workers.insert(key, Rc::clone(&active));
-                active
-            };
-            let mut active = active.borrow_mut();
-            active.retain(|worker| {
-                worker.upgrade().is_some_and(|w| {
-                    !w.state
-                        .lock()
-                        .unwrap_or_else(PoisonError::into_inner)
-                        .stopped
-                })
-            });
-            active.push(Arc::downgrade(self));
-            Ok(())
-        })
+    fn spawn(env: Env, plan: SortPlan) -> napi::Result<Arc<Self>> {
+        let registry = EnvironmentWorkers::for_env(env)?;
+        let (sender, receiver) = mpsc::sync_channel(1);
+        let worker = Arc::new(Self {
+            sender,
+            state: Mutex::new(WorkerState::default()),
+            changed: Condvar::new(),
+        });
+
+        let backing = Arc::clone(&worker);
+        thread::Builder::new()
+            .name("genotype-pair-sort".into())
+            .spawn(move || run_worker(backing, plan, receiver))
+            .map_err(|error| Error::from_reason(error.to_string()))?;
+
+        registry.track(&worker);
+        Ok(worker)
+    }
+
+    fn submit<'a, F>(
+        self: &Arc<Self>,
+        env: &'a Env,
+        prepare: impl FnOnce() -> napi::Result<F>,
+    ) -> napi::Result<Object<'a>>
+    where
+        F: FnOnce(Reply) -> Command,
+    {
+        self.reserve()?;
+        let reservation = DropGuard::new(self, |worker| worker.cancel_reservation());
+
+        let make = prepare()?;
+        let (mut reply, promise) = env.create_deferred::<Response, Resolver>()?;
+        let worker = Arc::clone(self);
+        reply.set_finalize_callback(Some(Box::new(move |_| worker.release_busy())));
+
+        if let Err(error) = self.sender.try_send(make(reply)) {
+            self.request_shutdown();
+            match unsent(error) {
+                Command::Push(_, reply) | Command::Finish(reply) | Command::Read(_, reply) => {
+                    reply.reject(Error::from_reason("paired sorter is closed"));
+                }
+                Command::Close(_) => unreachable!(),
+            }
+            return Ok(promise);
+        }
+
+        DropGuard::dismiss(reservation);
+        Ok(promise)
     }
 }
+
+enum SortPlan {
+    Memory {
+        descending: bool,
+    },
+    External {
+        descending: bool,
+        budget: usize,
+        temp_dir: Option<PathBuf>,
+    },
+}
+
+impl SortPlan {
+    fn new(
+        descending: bool,
+        memory: bool,
+        budget: Option<u32>,
+        temp_dir: Option<String>,
+    ) -> napi::Result<Self> {
+        if memory && (budget.is_some() || temp_dir.is_some()) {
+            return Err(Error::from_reason(
+                "memory sorting does not accept spill settings",
+            ));
+        }
+
+        if budget == Some(0) {
+            return Err(Error::from_reason("memory budget must be positive"));
+        }
+
+        Ok(if memory {
+            Self::Memory { descending }
+        } else {
+            Self::External {
+                descending,
+                budget: budget.unwrap_or(1024 * 1024 * 1024) as usize,
+                temp_dir: temp_dir.map(PathBuf::from),
+            }
+        })
+    }
+
+    fn into_sorter(self) -> PairedSequenceSorter {
+        match self {
+            Self::Memory { descending } => PairedSequenceSorter::memory(descending),
+            Self::External {
+                descending,
+                budget,
+                temp_dir,
+            } => PairedSequenceSorter::external(descending, budget, temp_dir),
+        }
+    }
+}
+
+fn run_worker(worker: Arc<Worker>, plan: SortPlan, input: mpsc::Receiver<Command>) {
+    let stopped = DropGuard::new(worker, |worker| {
+        worker.lock_state().stopped = true;
+        worker.changed.notify_all();
+    });
+
+    let receiver = input;
+    let mut sorter = plan.into_sorter();
+    let mut failed = false;
+
+    while let Ok(command) = receiver.recv() {
+        if !process_command(&mut sorter, &mut failed, &stopped, command) {
+            break;
+        }
+    }
+}
+
 #[napi]
 pub struct PairedFastqSequenceSorter {
     worker: Arc<Worker>,
 }
+
 #[napi]
 impl PairedFastqSequenceSorter {
     #[napi(factory)]
@@ -234,50 +427,12 @@ impl PairedFastqSequenceSorter {
         memory_budget: Option<u32>,
         temp_dir: Option<String>,
     ) -> napi::Result<Self> {
-        if memory && (memory_budget.is_some() || temp_dir.is_some()) {
-            return Err(Error::from_reason(
-                "memory sorting does not accept spill settings",
-            ));
-        }
-        if memory_budget == Some(0) {
-            return Err(Error::from_reason("memory budget must be positive"));
-        }
-        let (sender, receiver) = mpsc::sync_channel(1);
-        let worker = Arc::new(Worker {
-            sender,
-            state: Mutex::new(WorkerState::default()),
-            changed: Condvar::new(),
-        });
-        worker.register(&env)?;
-        let backing = Arc::clone(&worker);
-        thread::Builder::new()
-            .name("genotype-pair-sort".into())
-            .spawn(move || {
-                let mut sorter = if memory {
-                    PairedSequenceSorter::memory(descending)
-                } else {
-                    PairedSequenceSorter::external(
-                        descending,
-                        memory_budget.unwrap_or(1024 * 1024 * 1024) as usize,
-                        temp_dir.map(PathBuf::from),
-                    )
-                };
-                let mut failed = false;
-                while let Ok(command) = receiver.recv() {
-                    if !process_command(&mut sorter, &mut failed, &backing, command) {
-                        break;
-                    }
-                }
-                backing
-                    .state
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .stopped = true;
-                backing.changed.notify_all();
-            })
-            .map_err(|e| Error::from_reason(e.to_string()))?;
-        Ok(Self { worker })
+        let plan = SortPlan::new(descending, memory, memory_budget, temp_dir)?;
+        Ok(Self {
+            worker: Worker::spawn(env, plan)?,
+        })
     }
+
     /// Rejects overlapping push, finish and read calls before inspecting batch fields.
     #[napi(ts_return_type = "Promise<void>")]
     pub fn push_batch<'a>(
@@ -285,73 +440,30 @@ impl PairedFastqSequenceSorter {
         env: &'a Env,
         #[napi(ts_arg_type = "PairBatch")] batch: Object<'a>,
     ) -> napi::Result<Object<'a>> {
-        self.worker.reserve()?;
-        let input = parse_pair_batch(&batch);
-        self.submit_reserved(
-            env,
-            input.map(|batch| move |reply| Command::Push(Box::new(batch), reply)),
-        )
+        self.worker.submit(env, || {
+            let batch = parse_pair_batch(&batch)?;
+            Ok(move |reply| Command::Push(Box::new(batch), reply))
+        })
     }
+
     #[napi(ts_return_type = "Promise<void>")]
     pub fn finish_input<'a>(&self, env: &'a Env) -> napi::Result<Object<'a>> {
-        self.worker.reserve()?;
-        self.submit_reserved(env, Ok(Command::Finish))
+        self.worker.submit(env, || Ok(Command::Finish))
     }
+
     #[napi(ts_return_type = "Promise<PairBatch | null>")]
     pub fn read_batch<'a>(&self, env: &'a Env, limit: u32) -> napi::Result<Object<'a>> {
-        self.worker.reserve()?;
-        self.submit_reserved(env, Ok(|reply| Command::Read(limit, reply)))
+        self.worker
+            .submit(env, || Ok(|reply| Command::Read(limit, reply)))
     }
+
     /// Close is accepted during a request and resolves after its resources are released.
     #[napi(ts_return_type = "Promise<void>")]
     pub fn close<'a>(&self, env: &'a Env) -> napi::Result<Object<'a>> {
-        let mut state = self
-            .worker
-            .state
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        if state.closing || state.stopped {
-            return Err(Error::from_reason("paired sorter is closed"));
-        }
-        let (reply, promise) = env.create_deferred::<Response, Resolver>()?;
-        state.closing = true;
-        if state.request == RequestState::Running {
-            state.close_reply = Some(reply);
-        } else if let Err(error) = self.worker.sender.try_send(Command::Close(Some(reply))) {
-            if let Command::Close(Some(reply)) = unsent(error) {
-                reply.reject(Error::from_reason("paired sorter is closed"));
-            }
-        }
-        Ok(promise)
+        self.worker.close(env)
     }
 }
-impl PairedFastqSequenceSorter {
-    fn submit_reserved<'a>(
-        &self,
-        env: &'a Env,
-        make: napi::Result<impl FnOnce(Reply) -> Command>,
-    ) -> napi::Result<Object<'a>> {
-        let result = (|| {
-            let make = make?;
-            let (reply, promise) = env.create_deferred::<Response, Resolver>()?;
-            if let Err(error) = self.worker.sender.try_send(make(reply)) {
-                match unsent(error) {
-                    Command::Push(_, reply) | Command::Finish(reply) | Command::Read(_, reply) => {
-                        reply.reject(Error::from_reason("paired sorter is closed"));
-                    }
-                    Command::Close(_) => unreachable!(),
-                }
-                self.worker.cancel_reservation();
-                return Ok(promise);
-            }
-            Ok(promise)
-        })();
-        if result.is_err() {
-            self.worker.cancel_reservation();
-        }
-        result
-    }
-}
+
 impl Drop for PairedFastqSequenceSorter {
     fn drop(&mut self) {
         self.worker.request_shutdown();
@@ -363,6 +475,7 @@ fn required<T: FromNapiValue>(object: &Object<'_>, field: &str) -> napi::Result<
         .get(field)?
         .ok_or_else(|| Error::from_reason(format!("missing paired batch field: {field}")))
 }
+
 fn parse_pair_batch(object: &Object<'_>) -> napi::Result<EnginePairBatch> {
     let batch = PairBatch {
         pair_id_data: required(object, "pairIdData")?,
@@ -413,14 +526,10 @@ fn process_command(
         ),
     };
     let close = worker.complete_operation();
-    let worker = Arc::clone(worker);
-    reply.resolve(Box::new(move |_| {
-        worker.release_busy();
-        match result {
-            Ok(OperationOutput::Ack) => Ok(Either::A(())),
-            Ok(OperationOutput::Batch(batch)) => Ok(Either::B(batch.map(|item| (*item).into()))),
-            Err(error) => Err(Error::from_reason(error)),
-        }
+    reply.resolve(Box::new(move |_| match result {
+        Ok(OperationOutput::Ack) => Ok(Either::A(())),
+        Ok(OperationOutput::Batch(batch)) => Ok(Either::B(batch.map(|item| (*item).into()))),
+        Err(error) => Err(Error::from_reason(error)),
     }));
     finish_close(sorter, close)
 }

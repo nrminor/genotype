@@ -170,6 +170,7 @@ export interface PairBatch {
   r1: FastqBatch;
   r2: FastqBatch;
 }
+
 export type PairSortOptions = { readonly order?: "asc" | "desc" } & (
   | { readonly mode: "memory"; readonly memoryBudget?: never; readonly tempDir?: never }
   | { readonly mode?: "external"; readonly memoryBudget?: number; readonly tempDir?: string }
@@ -177,6 +178,11 @@ export type PairSortOptions = { readonly order?: "asc" | "desc" } & (
 /** One push/finish/read may be in flight; overlapping operations reject. Close may
  * be called during an operation and resolves after that operation releases resources. */
 export interface PairedSequenceSorterHandle {
+  /**
+   * Columns must remain stable while this call inspects them, including inside
+   * property getters. Native sorting snapshots the data before returning its
+   * promise; later caller mutations do not affect the submitted batch.
+   */
   pushBatch(batch: PairBatch): Promise<void>;
   finishInput(): Promise<void>;
   readBatch(maxRecords: number): Promise<PairBatch | null>;

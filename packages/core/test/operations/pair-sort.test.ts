@@ -1,5 +1,8 @@
+import { mkdtemp, readdir, rmdir } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import * as nodePath from "node:path";
 import { expect, test } from "vitest";
-import { createFastqRecord } from "@genotype-ts/core/constructors";
+import { createFastaRecord, createFastqRecord } from "@genotype-ts/core/constructors";
 import { SeqOps } from "@genotype-ts/core/operations";
 
 const read = (id: string, sequence: string, description?: string) =>
@@ -78,9 +81,6 @@ test("preserves original IDs, empty descriptions, and per-mate quality encoding"
 });
 
 test("external sorter removes scratch runs after close", async () => {
-  const { mkdtemp, readdir, rmdir } = await import("node:fs/promises");
-  const { tmpdir } = await import("node:os");
-  const nodePath = await import("node:path");
   const dir = await mkdtemp(nodePath.join(tmpdir(), "genotype-pair-sort-"));
   try {
     const left = SeqOps.from([read("c", "C"), read("a", "A"), read("b", "G")]);
@@ -104,7 +104,6 @@ test("external sorter removes scratch runs after close", async () => {
 });
 
 test("rejects keep without a second input and FASTA sorting at runtime", async () => {
-  const { createFastaRecord } = await import("@genotype-ts/core/constructors");
   const input = SeqOps.from([createFastaRecord({ id: "x", sequence: "A" })]);
   expect(() => Reflect.apply(Reflect.get(input, "pairs"), input, [{ onUnpaired: "keep" }])).toThrow(
     /two inputs/

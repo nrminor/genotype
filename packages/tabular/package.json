@@ -1,6 +1,6 @@
 {
   "name": "@genotype-ts/tabular",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Tabular data formats for genotype: DSV parsing/writing, fx2tab sequence-to-table conversion, and JSON tabular morphs",
   "license": "MIT",
   "repository": {

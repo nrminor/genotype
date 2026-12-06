@@ -12,7 +12,7 @@ import { PARQUET_VERSION } from "@genotype-ts/parquet/version";
 
 describe("@genotype-ts/parquet smoke tests", () => {
   test("package loads and exports version", () => {
-    expect(PARQUET_VERSION).toBe("0.1.0");
+    expect(PARQUET_VERSION).toBe("0.2.0");
   });
 
   test("apache-arrow can be imported", async () => {

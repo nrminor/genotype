@@ -157,6 +157,32 @@ export interface FastqSequenceSortOptions {
     | undefined;
 }
 
+/** Checked columnar transport for associated FASTQ pairs. */
+export interface PairBatch {
+  pairIdData: Uint8Array;
+  pairIdOffsets: Uint32Array;
+  r1Present: Uint8Array;
+  r2Present: Uint8Array;
+  r1DescriptionPresent: Uint8Array;
+  r2DescriptionPresent: Uint8Array;
+  r1Encoding: Uint8Array;
+  r2Encoding: Uint8Array;
+  r1: FastqBatch;
+  r2: FastqBatch;
+}
+export type PairSortOptions = { readonly order?: "asc" | "desc" } & (
+  | { readonly mode: "memory"; readonly memoryBudget?: never; readonly tempDir?: never }
+  | { readonly mode?: "external"; readonly memoryBudget?: number; readonly tempDir?: string }
+);
+/** One push/finish/read may be in flight; overlapping operations reject. Close may
+ * be called during an operation and resolves after that operation releases resources. */
+export interface PairedSequenceSorterHandle {
+  pushBatch(batch: PairBatch): Promise<void>;
+  finishInput(): Promise<void>;
+  readBatch(maxRecords: number): Promise<PairBatch | null>;
+  close(): Promise<void>;
+}
+
 /**
  * Stateful packed FASTA/FASTQ sorter. FASTA has an empty quality column.
  */

@@ -229,3 +229,72 @@ test.skipIf(process.env.GENOTYPE_TEST_WASM !== "1")(
     expect(rows.map((row) => row.id)).toEqual(["cytosine", "ambiguous", "adenine"]);
   }
 );
+
+test.skipIf(process.env.GENOTYPE_TEST_WASM !== "1")(
+  "paired sort uses WASM memory and rejects spill settings",
+  async () => {
+    const read = (id: string, sequence: string) =>
+      createFastqRecord({ id, sequence, quality: "!", qualityEncoding: "phred33" });
+    const left = seqops(
+      (async function* () {
+        yield read("z", "T");
+      })()
+    );
+    const right = seqops(
+      (async function* () {
+        yield read("a", "A");
+      })()
+    );
+    const rows = [];
+    for await (const pair of left.pairs(right, { onUnpaired: "keep" }).sort()) rows.push(pair);
+    expect(rows.map((row) => row.id)).toEqual(["a", "z"]);
+    expect(rows[0]!.r2?.id).toBe("a");
+    const empty = seqops((async function* () {})());
+    await expect(
+      (async () => {
+        for await (const _ of empty
+          .pairs(empty, { onUnpaired: "keep" })
+          .sort({ mode: "external" })) {
+          throw new Error("unexpected row");
+        }
+      })()
+    ).rejects.toThrow(/WASM/);
+  }
+);
+
+test.skipIf(process.env.GENOTYPE_TEST_WASM !== "1")(
+  "paired WASM backend rejects unequal mate counts",
+  async () => {
+    const { createPairedSequenceSorter } = await import("@genotype-ts/core/backend/service");
+    const sorter = await createPairedSequenceSorter({ mode: "memory" });
+    const mate = (count: number) => ({
+      count,
+      nameData: new Uint8Array(),
+      nameOffsets: new Uint32Array([0, 0]),
+      descriptionData: new Uint8Array(),
+      descriptionOffsets: new Uint32Array([0, 0]),
+      sequenceData: new Uint8Array(),
+      sequenceOffsets: new Uint32Array([0, 0]),
+      qualityData: new Uint8Array(),
+      qualityOffsets: new Uint32Array([0, 0]),
+    });
+    try {
+      await expect(
+        sorter.pushBatch({
+          pairIdData: new Uint8Array(),
+          pairIdOffsets: new Uint32Array([0, 0]),
+          r1Present: Uint8Array.of(1),
+          r2Present: Uint8Array.of(0),
+          r1DescriptionPresent: Uint8Array.of(0),
+          r2DescriptionPresent: Uint8Array.of(0),
+          r1Encoding: Uint8Array.of(0),
+          r2Encoding: Uint8Array.of(0),
+          r1: mate(1),
+          r2: mate(0),
+        })
+      ).rejects.toThrow(/count/i);
+    } finally {
+      await sorter.close();
+    }
+  }
+);

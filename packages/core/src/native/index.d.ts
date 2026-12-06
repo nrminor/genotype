@@ -42,6 +42,16 @@ export declare class FastqWriter {
   finish(): Buffer | null
 }
 
+export declare class PairedFastqSequenceSorter {
+  static create(descending: boolean, memory: boolean, memoryBudget?: number | undefined | null, tempDir?: string | undefined | null): PairedFastqSequenceSorter
+  /** Rejects overlapping push, finish and read calls before inspecting batch fields. */
+  pushBatch(batch: PairBatch): Promise<void>
+  finishInput(): Promise<void>
+  readBatch(limit: number): Promise<PairBatch | null>
+  /** Close is accepted during a request and resolves after its resources are released. */
+  close(): Promise<void>
+}
+
 export interface AlignmentBatch {
   count: number
   format: string
@@ -115,6 +125,19 @@ export declare function grepBatch(sequences: Uint8Array, offsets: Uint32Array, p
 export declare function hashBatch(sequences: Uint8Array, offsets: Uint32Array, caseInsensitive: boolean): Buffer
 
 export declare function mergePairedReadsBatch(pairIds: Uint8Array, pairIdOffsets: Uint32Array, r1Sequences: Uint8Array, r1SequenceOffsets: Uint32Array, r1Quality: Uint8Array, r1QualityOffsets: Uint32Array, r2Sequences: Uint8Array, r2SequenceOffsets: Uint32Array, r2Quality: Uint8Array, r2QualityOffsets: Uint32Array, options: PairedReadMergeOptions): PairedReadMergeResult
+
+export interface PairBatch {
+  pairIdData: Buffer
+  pairIdOffsets: Array<number>
+  r1Present: Buffer
+  r2Present: Buffer
+  r1DescriptionPresent: Buffer
+  r2DescriptionPresent: Buffer
+  r1Encoding: Buffer
+  r2Encoding: Buffer
+  r1: FastqBatch
+  r2: FastqBatch
+}
 
 export interface PairedReadMergeOptions {
   overlapDiffMax: number

@@ -24,6 +24,8 @@ import type {
   FastaWriterHandle,
   FastqSequenceSortOptions,
   FastqSequenceSorterHandle,
+  PairSortOptions,
+  PairedSequenceSorterHandle,
   FastqReaderHandle,
   FastqWriterHandle,
   FindPatternBatchOptions,
@@ -209,6 +211,10 @@ export class BackendService extends Context.Service<
       lineWidth: number
     ): Effect.Effect<FastaWriterHandle, BackendError>;
 
+    createPairedSequenceSorter(
+      options: PairSortOptions
+    ): Effect.Effect<PairedSequenceSorterHandle, BackendError>;
+
     createFastqSequenceSorter(
       options: FastqSequenceSortOptions
     ): Effect.Effect<FastqSequenceSorterHandle, BackendError>;
@@ -242,6 +248,7 @@ export class BackendService extends Context.Service<
       createFastqWriter: () => unavailable("createFastqWriter"),
       createFastaWriter: () => unavailable("createFastaWriter"),
       createFastqSequenceSorter: () => unavailable("createFastqSequenceSorter"),
+      createPairedSequenceSorter: () => unavailable("createPairedSequenceSorter"),
     })
   );
 }

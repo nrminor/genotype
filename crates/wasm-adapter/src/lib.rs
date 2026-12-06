@@ -650,6 +650,142 @@ impl WasmFastqSequenceSorter {
 }
 
 #[wasm_bindgen]
+pub struct WasmPairBatch {
+    #[wasm_bindgen(getter_with_clone)]
+    pub pair_id_data: Vec<u8>,
+    #[wasm_bindgen(getter_with_clone)]
+    pub pair_id_offsets: Vec<u32>,
+    #[wasm_bindgen(getter_with_clone)]
+    pub r1_present: Vec<u8>,
+    #[wasm_bindgen(getter_with_clone)]
+    pub r2_present: Vec<u8>,
+    #[wasm_bindgen(getter_with_clone)]
+    pub r1_description_present: Vec<u8>,
+    #[wasm_bindgen(getter_with_clone)]
+    pub r2_description_present: Vec<u8>,
+    #[wasm_bindgen(getter_with_clone)]
+    pub r1_encoding: Vec<u8>,
+    #[wasm_bindgen(getter_with_clone)]
+    pub r2_encoding: Vec<u8>,
+    r1: Option<engine::fastq::FastqBatch>,
+    r2: Option<engine::fastq::FastqBatch>,
+}
+#[wasm_bindgen]
+impl WasmPairBatch {
+    pub fn take_r1(&mut self) -> Option<WasmFastqBatch> {
+        self.r1.take().map(Into::into)
+    }
+    pub fn take_r2(&mut self) -> Option<WasmFastqBatch> {
+        self.r2.take().map(Into::into)
+    }
+}
+impl From<engine::sequence_sort::PairBatch> for WasmPairBatch {
+    fn from(b: engine::sequence_sort::PairBatch) -> Self {
+        Self {
+            pair_id_data: b.pair_id_data,
+            pair_id_offsets: b.pair_id_offsets,
+            r1_present: b.r1_present,
+            r2_present: b.r2_present,
+            r1_description_present: b.r1_description_present,
+            r2_description_present: b.r2_description_present,
+            r1_encoding: b.r1_encoding,
+            r2_encoding: b.r2_encoding,
+            r1: Some(b.r1),
+            r2: Some(b.r2),
+        }
+    }
+}
+#[wasm_bindgen]
+pub struct WasmPairedSequenceSorter {
+    inner: engine::sequence_sort::PairedSequenceSorter,
+}
+#[wasm_bindgen]
+impl WasmPairedSequenceSorter {
+    #[wasm_bindgen(constructor)]
+    pub fn new(descending: bool) -> Self {
+        Self {
+            inner: engine::sequence_sort::PairedSequenceSorter::memory(descending),
+        }
+    }
+    #[allow(clippy::too_many_arguments)]
+    pub fn push_batch(
+        &mut self,
+        pair_id_data: Vec<u8>,
+        pair_id_offsets: Vec<u32>,
+        r1_present: Vec<u8>,
+        r2_present: Vec<u8>,
+        r1_description_present: Vec<u8>,
+        r2_description_present: Vec<u8>,
+        r1_encoding: Vec<u8>,
+        r2_encoding: Vec<u8>,
+        r1_name_data: Vec<u8>,
+        r1_name_offsets: Vec<u32>,
+        r1_description_data: Vec<u8>,
+        r1_description_offsets: Vec<u32>,
+        r1_sequence_data: Vec<u8>,
+        r1_sequence_offsets: Vec<u32>,
+        r1_quality_data: Vec<u8>,
+        r1_quality_offsets: Vec<u32>,
+        r2_name_data: Vec<u8>,
+        r2_name_offsets: Vec<u32>,
+        r2_description_data: Vec<u8>,
+        r2_description_offsets: Vec<u32>,
+        r2_sequence_data: Vec<u8>,
+        r2_sequence_offsets: Vec<u32>,
+        r2_quality_data: Vec<u8>,
+        r2_quality_offsets: Vec<u32>,
+        count: u32,
+    ) -> Result<(), JsError> {
+        self.inner
+            .push_batch(engine::sequence_sort::PairBatch {
+                pair_id_data,
+                pair_id_offsets,
+                r1_present,
+                r2_present,
+                r1_description_present,
+                r2_description_present,
+                r1_encoding,
+                r2_encoding,
+                r1: engine::fastq::FastqBatch {
+                    count,
+                    name_data: r1_name_data,
+                    name_offsets: r1_name_offsets,
+                    description_data: r1_description_data,
+                    description_offsets: r1_description_offsets,
+                    sequence_data: r1_sequence_data,
+                    sequence_offsets: r1_sequence_offsets,
+                    quality_data: r1_quality_data,
+                    quality_offsets: r1_quality_offsets,
+                },
+                r2: engine::fastq::FastqBatch {
+                    count,
+                    name_data: r2_name_data,
+                    name_offsets: r2_name_offsets,
+                    description_data: r2_description_data,
+                    description_offsets: r2_description_offsets,
+                    sequence_data: r2_sequence_data,
+                    sequence_offsets: r2_sequence_offsets,
+                    quality_data: r2_quality_data,
+                    quality_offsets: r2_quality_offsets,
+                },
+            })
+            .map_err(engine_err)
+    }
+    pub fn finish_input(&mut self) -> Result<(), JsError> {
+        self.inner.finish_input().map_err(engine_err)
+    }
+    pub fn read_batch(&mut self, limit: u32) -> Result<Option<WasmPairBatch>, JsError> {
+        self.inner
+            .read_batch(limit as usize)
+            .map(|v| v.map(Into::into))
+            .map_err(engine_err)
+    }
+    pub fn close(&mut self) {
+        self.inner.close();
+    }
+}
+
+#[wasm_bindgen]
 pub struct WasmFastqReader {
     inner: engine::fastq::FastqReader,
 }

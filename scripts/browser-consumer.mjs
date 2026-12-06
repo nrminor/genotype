@@ -24,6 +24,11 @@ try {
     await page.goto(url);
     await page.waitForFunction(() => window.smoke !== undefined);
     const result = await page.evaluate(() => window.smoke);
+    assert.deepEqual(result.pairs, [
+      ["a", null, "a"],
+      ["p", "p/1", "p/2"],
+      ["z", "z", null],
+    ]);
     assert.equal(result.error, undefined);
     assert.equal(result.kind, "wasm");
     for (const format of ["fasta", "fastq"]) {

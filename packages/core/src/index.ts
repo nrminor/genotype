@@ -68,6 +68,9 @@ export {
   // New semantic API types
   type FilterOptions,
   type PairOptions,
+  type PairSortOptions,
+  type PairWithOrphan,
+  type KeepPairOptions,
   type QualityOptions,
   SeqOps,
   type SequenceStats,

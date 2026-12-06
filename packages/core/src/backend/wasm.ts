@@ -530,6 +530,109 @@ function buildFromModule(wasm: WasmModule) {
             message: e instanceof Error ? e.message : String(e),
           }),
       }),
+    createPairedSequenceSorter: (options) =>
+      Effect.try({
+        try: () => {
+          if (
+            options.mode === "external" ||
+            options.memoryBudget !== undefined ||
+            options.tempDir !== undefined
+          )
+            throw new Error(
+              "the WASM sorter only supports memory sorting without external spill settings"
+            );
+          let sorter = new wasm.WasmPairedSequenceSorter(options.order === "desc");
+          const open = () => {
+            if (!sorter) throw new Error("paired sorter is closed");
+            return sorter;
+          };
+          return {
+            async pushBatch(b) {
+              const a = b.r1,
+                c = b.r2;
+              if (a.count !== c.count) throw new Error("paired FASTQ mate counts differ");
+              open().push_batch(
+                b.pairIdData,
+                b.pairIdOffsets,
+                b.r1Present,
+                b.r2Present,
+                b.r1DescriptionPresent,
+                b.r2DescriptionPresent,
+                b.r1Encoding,
+                b.r2Encoding,
+                a.nameData,
+                a.nameOffsets,
+                a.descriptionData,
+                a.descriptionOffsets,
+                a.sequenceData,
+                a.sequenceOffsets,
+                a.qualityData,
+                a.qualityOffsets,
+                c.nameData,
+                c.nameOffsets,
+                c.descriptionData,
+                c.descriptionOffsets,
+                c.sequenceData,
+                c.sequenceOffsets,
+                c.qualityData,
+                c.qualityOffsets,
+                a.count
+              );
+            },
+            async finishInput() {
+              open().finish_input();
+            },
+            async readBatch(limit) {
+              const b = open().read_batch(limit);
+              if (b === undefined) return null;
+              const a = b.take_r1(),
+                c = b.take_r2();
+              const mate = (m: any): FastqBatch => ({
+                count: m.count,
+                nameData: m.name_data,
+                nameOffsets: m.name_offsets,
+                descriptionData: m.description_data,
+                descriptionOffsets: m.description_offsets,
+                sequenceData: m.sequence_data,
+                sequenceOffsets: m.sequence_offsets,
+                qualityData: m.quality_data,
+                qualityOffsets: m.quality_offsets,
+              });
+              try {
+                return {
+                  pairIdData: b.pair_id_data,
+                  pairIdOffsets: b.pair_id_offsets,
+                  r1Present: b.r1_present,
+                  r2Present: b.r2_present,
+                  r1DescriptionPresent: b.r1_description_present,
+                  r2DescriptionPresent: b.r2_description_present,
+                  r1Encoding: b.r1_encoding,
+                  r2Encoding: b.r2_encoding,
+                  r1: mate(a),
+                  r2: mate(c),
+                };
+              } finally {
+                a.free();
+                c.free();
+                b.free();
+              }
+            },
+            async close() {
+              const active = sorter;
+              sorter = undefined;
+              if (active) {
+                active.close();
+                active.free();
+              }
+            },
+          };
+        },
+        catch: (e) =>
+          new BackendUnavailableError({
+            method: "createPairedSequenceSorter",
+            message: e instanceof Error ? e.message : String(e),
+          }),
+      }),
     createFastqSequenceSorter: (options) =>
       Effect.try({
         try: (): FastqSequenceSorterHandle => {

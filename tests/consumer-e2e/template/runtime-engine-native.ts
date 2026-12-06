@@ -19,6 +19,20 @@ try {
     ["AACCGGTA", "TTTTCCCC"]
   );
   console.log("Installed native FASTQ read, sort, and dedup passed");
+  const parser = new FastqParser();
+  const left = seqops(parser.parseString("@z\nT\n+\n!\n@p/1\nC\n+\n!\n"));
+  const right = seqops(parser.parseString("@a\nA\n+\n!\n@p/2\nG\n+\n!\n"));
+  const pairs = [];
+  for await (const pair of left
+    .pairs(right, { onUnpaired: "keep" })
+    .sort({ mode: "external", memoryBudget: 1, tempDir: dir }))
+    pairs.push([pair.id, pair.r1?.id, pair.r2?.id]);
+  assert.deepEqual(pairs, [
+    ["a", undefined, "a"],
+    ["p", "p/1", "p/2"],
+    ["z", "z", undefined],
+  ]);
+  console.log("Installed native paired sorter passed");
 
   const matches = await seqops(new FastqParser().parseFile(path))
     .grep({ pattern: "AACCGGTT", target: "sequence", allowMismatches: 1 })

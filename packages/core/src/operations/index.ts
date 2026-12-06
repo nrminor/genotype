@@ -40,7 +40,15 @@ import {
   splitMergePairsOptions,
 } from "./merge-pairs";
 import type { PairOptions } from "./pair";
-import { type ReadPair, PairStreamProcessor } from "./pair-stream";
+import {
+  type ReadPair,
+  type PairWithOrphan,
+  type KeepPairOptions,
+  PairStreamProcessor,
+  completePairs,
+  sortPairs,
+} from "./pair-stream";
+import type { PairSortOptions } from "@genotype-ts/core/backend/types";
 import { QualityProcessor } from "./quality";
 import { rename } from "./rename";
 import { replace } from "./replace";
@@ -2581,12 +2589,21 @@ export class SeqOps<T extends AbstractSequence> {
    * Dual-stream mode requires another SeqOps pipeline rather than an arbitrary
    * AsyncIterable, so pairing stays inside the fluent SeqOps API boundary.
    */
+  pairs(other: SeqOps<T>, options: KeepPairOptions): MixedPairSeqOps<T>;
   pairs(other: SeqOps<T>, options?: PairOptions): PairSeqOps<T>;
+  pairs(other: SeqOps<T>, options: PairOptions | KeepPairOptions): MixedPairSeqOps<T>;
   pairs(options?: PairOptions): PairSeqOps<T>;
-  pairs(otherOrOptions?: SeqOps<T> | PairOptions, optionsArg?: PairOptions): PairSeqOps<T> {
+  pairs(
+    otherOrOptions?: SeqOps<T> | PairOptions,
+    optionsArg?: PairOptions | KeepPairOptions
+  ): PairSeqOps<T> | MixedPairSeqOps<T> {
     const processor = new PairStreamProcessor();
 
     if (otherOrOptions instanceof SeqOps) {
+      if (optionsArg?.onUnpaired === "keep")
+        return new MixedPairSeqOps(
+          processor.processKeep(this.source, otherOrOptions.source, optionsArg)
+        );
       return new PairSeqOps<T>(
         processor.process(
           { mode: "dual", source1: this.source, source2: otherOrOptions.source },
@@ -2595,6 +2612,9 @@ export class SeqOps<T extends AbstractSequence> {
       );
     }
 
+    if (otherOrOptions && String(Reflect.get(otherOrOptions, "onUnpaired")) === "keep") {
+      throw new TypeError("onUnpaired: keep requires two inputs");
+    }
     return new PairSeqOps<T>(
       processor.process({ mode: "single", source: this.source }, otherOrOptions)
     );
@@ -2724,6 +2744,10 @@ export class SeqOps<T extends AbstractSequence> {
 export class PairSeqOps<T extends AbstractSequence> implements AsyncIterable<ReadPair<T>> {
   constructor(private readonly source: AsyncIterable<ReadPair<T>>) {}
 
+  sort(this: PairSeqOps<FastqSequence>, options?: PairSortOptions): PairSeqOps<FastqSequence> {
+    return new PairSeqOps(completePairs(sortPairs(this.source, options)));
+  }
+
   interleave(): SeqOps<T> {
     async function* interleavePairs(source: AsyncIterable<ReadPair<T>>): AsyncIterable<T> {
       for await (const pair of source) {
@@ -2741,6 +2765,22 @@ export class PairSeqOps<T extends AbstractSequence> implements AsyncIterable<Rea
   }
 
   [Symbol.asyncIterator](): AsyncIterator<ReadPair<T>> {
+    return this.source[Symbol.asyncIterator]();
+  }
+}
+
+/** A stream that may contain an R1 or R2 orphan; merge and interleave are unavailable. */
+export class MixedPairSeqOps<T extends AbstractSequence> implements AsyncIterable<
+  PairWithOrphan<T>
+> {
+  constructor(private readonly source: AsyncIterable<PairWithOrphan<T>>) {}
+  sort(
+    this: MixedPairSeqOps<FastqSequence>,
+    options?: PairSortOptions
+  ): MixedPairSeqOps<FastqSequence> {
+    return new MixedPairSeqOps(sortPairs(this.source, options));
+  }
+  [Symbol.asyncIterator](): AsyncIterator<PairWithOrphan<T>> {
     return this.source[Symbol.asyncIterator]();
   }
 }
@@ -2785,7 +2825,13 @@ export {
   type MergePairsPipelineOptions,
   type MergePairsValidationPreset,
 } from "./merge-pairs";
-export { type ReadPair, PairStreamProcessor } from "./pair-stream";
+export {
+  type ReadPair,
+  type PairWithOrphan,
+  type KeepPairOptions,
+  PairStreamProcessor,
+} from "./pair-stream";
+export type { PairSortOptions } from "@genotype-ts/core/backend/types";
 // Export split-specific types
 export { SplitProcessor, type SplitResult, type SplitSummary } from "./split";
 // Re-export types and classes for convenience

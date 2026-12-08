@@ -1,17 +1,24 @@
 import assert from "node:assert/strict";
-import { BackendService, backendRuntime, transformBatch } from "@genotype-ts/core/backend/service";
-import type { TransformOp } from "@genotype-ts/core/backend/kernel-types";
+import { seqops } from "@genotype-ts/core";
+import { BackendService, backendRuntime } from "@genotype-ts/core/backend/service";
+import { createFastqRecord } from "@genotype-ts/core/constructors";
 
 const backend = await backendRuntime.runPromise(BackendService.useSync((service) => service.kind));
 assert.equal(backend, "wasm");
 
-const result = await transformBatch(
-  new TextEncoder().encode("ACGT"),
-  new Uint32Array([0, 4]),
-  "Reverse" as TransformOp
+async function* reads() {
+  yield createFastqRecord({
+    id: "r1",
+    sequence: "AACG",
+    quality: "!I#J",
+    qualityEncoding: "phred33",
+  });
+}
+
+const rows = await seqops(reads()).transform({ complement: true }).collect();
+assert.deepEqual(
+  rows.map((row) => [row.id, row.sequence.toString(), row.quality.toString(), row.length]),
+  [["r1", "TTGC", "!I#J", 4]]
 );
-const text = new TextDecoder().decode(result.data);
 
-assert.equal(text, "TGCA");
-
-console.log("Installed Node WASM selection and transform passed");
+console.log("Installed Node WASM selection and ordinary FASTQ transform passed");

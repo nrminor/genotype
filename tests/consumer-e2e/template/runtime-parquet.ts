@@ -1,20 +1,58 @@
-import type { AbstractSequence } from "@genotype-ts/core";
+import assert from "node:assert/strict";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { GenotypeString } from "@genotype-ts/core";
+import { createFastqRecord } from "@genotype-ts/core/constructors";
 import { SeqOps, seqops } from "@genotype-ts/core/seqops";
-import "@genotype-ts/parquet";
+import { fromParquet } from "@genotype-ts/parquet";
 
-const ops = seqops(
-  (async function* () {
-    yield { id: "s1", sequence: "ACGT", length: 4 };
-  })() as unknown as AsyncIterable<AbstractSequence>
-);
-
-if (typeof ops.writeParquet !== "function") {
-  throw new Error("missing writeParquet");
+async function* reads() {
+  yield createFastqRecord({
+    id: "r1",
+    sequence: "ATCG",
+    quality: "!I#J",
+    qualityEncoding: "phred33",
+  });
+  yield createFastqRecord({
+    id: "r2",
+    sequence: "GCTA",
+    quality: "K$L%",
+    qualityEncoding: "phred33",
+  });
 }
 
-const SeqOpsWithParquet = SeqOps as typeof SeqOps & { fromParquet?: unknown };
-if (typeof SeqOpsWithParquet.fromParquet !== "function") {
-  throw new Error("missing SeqOps.fromParquet");
-}
+assert.ok("fromParquet" in SeqOps);
+assert.equal(SeqOps.fromParquet, fromParquet);
+assert.equal(typeof seqops(reads()).writeParquet, "function");
 
-console.log("parquet extension runtime smoke passed");
+const dir = await mkdtemp(join(tmpdir(), "genotype-parquet-consumer-"));
+try {
+  const path = join(dir, "reads.parquet");
+  await seqops(reads())
+    .toTabular({ columns: ["id", "sequence", "quality"] as const, header: false })
+    .writeParquet(path);
+
+  const records = await fromParquet(path).collect();
+  const recovered = records.map((record) => {
+    assert.ok("format" in record);
+    assert.ok("quality" in record);
+    assert.ok(record.quality instanceof GenotypeString);
+    assert.ok("qualityEncoding" in record);
+    return [
+      record.id,
+      record.format,
+      record.sequence.toString(),
+      record.quality.toString(),
+      record.qualityEncoding,
+      record.length,
+    ];
+  });
+  assert.deepEqual(recovered, [
+    ["r1", "fastq", "ATCG", "!I#J", "phred33", 4],
+    ["r2", "fastq", "GCTA", "K$L%", "phred33", 4],
+  ]);
+  console.log("Installed Parquet extensions round-tripped public FASTQ records");
+} finally {
+  await rm(dir, { recursive: true, force: true });
+}

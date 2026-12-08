@@ -1,14 +1,30 @@
-import { seqops, type AbstractSequence } from "@genotype-ts/core";
+import assert from "node:assert/strict";
+import { seqops } from "@genotype-ts/core";
+import { createFastqRecord } from "@genotype-ts/core/constructors";
 import "@genotype-ts/tabular";
 
 async function* reads() {
-  yield { id: "r1", sequence: "ACGT", length: 4 };
+  yield createFastqRecord({
+    id: "r1",
+    sequence: "ACGT",
+    quality: "!I#J",
+    qualityEncoding: "phred33",
+  });
 }
 
-const ops = seqops(reads() as unknown as AsyncIterable<AbstractSequence>);
+const ops = seqops(reads());
 
-if (typeof ops.toTabular !== "function") throw new Error("missing toTabular");
-if (typeof ops.writeCSV !== "function") throw new Error("missing writeCSV");
-if (typeof ops.writeTSV !== "function") throw new Error("missing writeTSV");
+assert.equal(typeof ops.writeCSV, "function");
+assert.equal(typeof ops.writeTSV, "function");
 
-console.log("tabular extension runtime smoke passed");
+const rows = [];
+for await (const row of ops.toTabular({
+  columns: ["id", "sequence", "quality"] as const,
+  header: false,
+})) {
+  rows.push([row.id, row.sequence, row.quality]);
+}
+
+assert.deepEqual(rows, [["r1", "ACGT", "!I#J"]]);
+
+console.log("Installed tabular extension converted a public FASTQ record");

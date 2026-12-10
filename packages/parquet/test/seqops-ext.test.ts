@@ -9,6 +9,13 @@
 
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { existsSync, mkdirSync, rmSync } from "fs";
+import { Effect, Schema, SchemaIssue } from "effect";
+import { writeFile } from "node:fs/promises";
+import { fx2tab } from "@genotype-ts/tabular/fx2tab";
+import { writeParquet } from "../src/writer";
+import { arrowTableToIPC, buildArrowTable } from "../src/arrow";
+import { initParquetWasm } from "../src/wasm-init";
+import { readParquet } from "../src/reader";
 import "../../core/test/matchers";
 import { createFastaRecord, createFastqRecord } from "@genotype-ts/core/constructors";
 import { SeqOps, seqops } from "@genotype-ts/core/seqops";
@@ -67,6 +74,110 @@ describe("SeqOps parquet extension methods", () => {
   });
 
   describe("fromParquet()", () => {
+    test.each([null, 42])(
+      "rejects present %s quality with a structured quality issue",
+      async (quality) => {
+        const path = `${tempDir}/invalid-quality.parquet`;
+        const data = new Map<string, (string | number | null)[]>([
+          ["id", ["r", "s"]],
+          ["sequence", ["A", "A"]],
+          ["quality", [quality, quality === null ? "!" : 43]],
+        ]);
+        const table = await Effect.runPromise(buildArrowTable(["id", "sequence", "quality"], data));
+        const ipc = await Effect.runPromise(arrowTableToIPC(table));
+        const wasm = await Effect.runPromise(initParquetWasm);
+        await writeFile(path, wasm.writeParquet(wasm.Table.fromIPCStream(ipc)));
+        const raw = [];
+        for await (const row of readParquet(path)) raw.push(row);
+        expect(raw[0]?.quality).toBe(quality);
+        try {
+          await SeqOpsWithParquet.fromParquet(path).collect();
+          expect.fail("Expected a quality admission failure");
+        } catch (error) {
+          expect(error).toBeInstanceOf(Schema.SchemaError);
+          if (!Schema.isSchemaError(error)) throw error;
+          expect(SchemaIssue.makeFormatterStandardSchemaV1()(error.issue).issues[0]?.path).toEqual([
+            "quality",
+          ]);
+        }
+        const forcedFasta = await SeqOpsWithParquet.fromParquet(path, {
+          format: "fasta",
+        }).collect();
+        expect(forcedFasta[0]).toMatchObject({ format: "fasta" });
+      }
+    );
+
+    test("distinguishes absent quality from present empty quality", async () => {
+      const path = `${tempDir}/quality-presence.parquet`;
+      const empty = createFastqRecord({
+        id: "empty",
+        sequence: "",
+        quality: "",
+        qualityEncoding: "phred33",
+      });
+      const filled = createFastqRecord({
+        id: "filled",
+        sequence: "A",
+        quality: "!",
+        qualityEncoding: "phred33",
+      });
+      await writeParquet(
+        fx2tab(toAsync([empty, filled]), {
+          columns: ["id", "sequence", "quality"] as const,
+          header: false,
+        }),
+        path
+      );
+      const fastq = await SeqOpsWithParquet.fromParquet(path).collect();
+      expect(fastq[0]).toMatchObject({ format: "fastq", length: 0 });
+      await writeParquet(
+        fx2tab(toAsync([filled]), { columns: ["id", "sequence"] as const, header: false }),
+        path
+      );
+      const fasta = await SeqOpsWithParquet.fromParquet(path).collect();
+      expect(fasta[0]).toMatchObject({ format: "fasta" });
+      try {
+        await SeqOpsWithParquet.fromParquet(path, { format: "fastq" }).collect();
+        expect.fail("Expected missing quality to fail");
+      } catch (error) {
+        expect(error).toBeInstanceOf(Schema.SchemaError);
+        if (!Schema.isSchemaError(error)) throw error;
+        expect(SchemaIssue.makeFormatterStandardSchemaV1()(error.issue).issues[0]?.path).toEqual([
+          "quality",
+        ]);
+      }
+    });
+    test("admits FASTQ and preserves structured invalid-quality errors", async () => {
+      const path = `${tempDir}/fastq-admission.parquet`;
+      const record = createFastqRecord({
+        id: "r",
+        sequence: "A",
+        quality: "!",
+        qualityEncoding: "phred33",
+      });
+      await writeParquet(
+        fx2tab(toAsync([record]), {
+          columns: ["id", "sequence", "quality"] as const,
+          header: false,
+        }),
+        path
+      );
+      const recovered = await SeqOpsWithParquet.fromParquet(path).collect();
+      expect(recovered[0]).toMatchObject({ format: "fastq", length: 1 });
+
+      async function* invalid() {
+        for await (const row of fx2tab(toAsync([record]), {
+          columns: ["id", "sequence", "quality"] as const,
+          header: false,
+        })) {
+          yield { ...row, sequence: "A", quality: "!!" };
+        }
+      }
+      await writeParquet(invalid(), path);
+      await expect(SeqOpsWithParquet.fromParquet(path).collect()).rejects.toBeInstanceOf(
+        Schema.SchemaError
+      );
+    });
     test("reads FASTA sequences from parquet", async () => {
       const sequences = [
         createFastaRecord({ id: "seq1", sequence: "ATCGATCG" }),

@@ -201,7 +201,6 @@ export class PairedFastqParser {
    * // Inherit FastqParser options
    * const parser = new PairedFastqParser({
    *   qualityEncoding: 'phred64',
-   *   parseQualityScores: true,
    * });
    * ```
    */

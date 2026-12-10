@@ -53,9 +53,9 @@ export interface FastqParserContext {
 export interface FastqParserOptions extends ParserOptions {
   /** Quality encoding. Set to "auto" to detect from the first batch. Defaults to "auto". */
   qualityEncoding?: QualityEncoding | "auto";
-  /** Whether to parse quality scores immediately */
+  /** Legacy, currently ignored. Records retain encoded quality, not numeric-score caches. */
   parseQualityScores?: boolean;
-  /** Validation level: none (fastest), quick (default), or full (comprehensive) */
+  /** Legacy hint, currently ignored. This cannot disable mandatory FASTQ input admission. */
   validationLevel?: "none" | "quick" | "full";
   /**
    * Parsing strategy selection

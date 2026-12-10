@@ -11,6 +11,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { beforeEach, describe, expect, test, vi } from "vitest";
 import * as backend from "@genotype-ts/core/backend/service";
+import { GenotypeString } from "@genotype-ts/core/genotype-string";
 import { createFastaRecord, createFastqRecord } from "@genotype-ts/core/constructors";
 import { packFastqBatch, packFastqBatches } from "@genotype-ts/core/formats/fastq/batch";
 import { SortProcessor } from "@genotype-ts/core/operations/sort";
@@ -147,7 +148,7 @@ describe("SortProcessor", () => {
 
     test("packed spill codecs normalize bases, bin qualities, and preserve split names", async () => {
       const record = createFastqRecord({
-        id: "run\t1",
+        id: "run/1",
         description: "  description with spaces ",
         sequence: "tS",
         quality: "@@",
@@ -169,7 +170,7 @@ describe("SortProcessor", () => {
         ])
       ).toEqual([
         ["a", undefined, "A", "!"],
-        ["run\t1", "  description with spaces ", "TN", "BB"],
+        ["run/1", "  description with spaces ", "TN", "BB"],
       ]);
     });
 
@@ -255,13 +256,16 @@ describe("SortProcessor", () => {
 
     test("preserves raw fields and retains batches across reads and close", async () => {
       const sorter = await backend.createFastqSequenceSorter({ order: "asc", memoryBudget: 1 });
-      const lower = createFastqRecord({
-        id: "lower β",
+      // Raw codec input deliberately exercises bytes forbidden at external admission.
+      const lower: FastqSequence = {
+        id: "lower\tβ",
         description: "description with spaces",
-        sequence: "a",
-        quality: "I",
+        sequence: GenotypeString.fromString("a"),
+        quality: GenotypeString.fromString("I"),
         qualityEncoding: "phred33",
-      });
+        format: "fastq",
+        length: 1,
+      };
       try {
         await sorter.pushBatch(packFastqBatch([lower]));
         await sorter.pushBatch(packFastqBatch([createFastq("upper", "C", "!")]));
@@ -274,7 +278,7 @@ describe("SortProcessor", () => {
 
         const decoder = new TextDecoder();
         expect(first && decoder.decode(first.sequenceData)).toBe("C");
-        expect(second && decoder.decode(second.nameData)).toBe("lower β");
+        expect(second && decoder.decode(second.nameData)).toBe("lower\tβ");
         expect(second && decoder.decode(second.sequenceData)).toBe("a");
         expect(second && decoder.decode(second.descriptionData)).toBe("description with spaces");
         expect(second && decoder.decode(second.qualityData)).toBe("I");

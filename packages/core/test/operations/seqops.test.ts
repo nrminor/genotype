@@ -7,6 +7,7 @@ import "../matchers";
 import { promises as fs } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
+import { Schema } from "effect";
 import {
   createFastaRecord,
   createFastqRecord,
@@ -417,6 +418,43 @@ describe("SeqOps", () => {
   });
 
   describe("writeFastq method", () => {
+    test("does not rescan existing quality and ignores an unused default pattern", async () => {
+      const record = createFastq("read", "AC", "II");
+      const scan = vi.spyOn(record.quality, "charCodeAt");
+      const tempFile = join(tmpdir(), `test-existing-quality-${Date.now()}.fastq`);
+      try {
+        await seqops(toAsync([record])).writeFastq(tempFile, " ");
+        expect(scan).not.toHaveBeenCalled();
+      } finally {
+        scan.mockRestore();
+        await fs.unlink(tempFile);
+      }
+    });
+
+    test("rejects invalid generated patterns and accepts empty patterns for empty sequences", async () => {
+      const tempFile = join(tmpdir(), `test-quality-pattern-${Date.now()}.fastq`);
+      try {
+        await expect(
+          seqops(toAsync([createSequence("read", "AC")])).writeFastq(tempFile, "I ")
+        ).rejects.toBeInstanceOf(Schema.SchemaError);
+        await seqops(toAsync([createSequence("empty", "")])).writeFastq(tempFile, "");
+        expect(await fs.readFile(tempFile, "utf-8")).toBe("@empty\n\n+\n\n");
+      } finally {
+        await fs.unlink(tempFile);
+      }
+    });
+
+    test("writes omitted IDs and generates quality from actual sequence length", async () => {
+      const record = { ...createSequence("source", "AC"), id: "", length: 9 };
+      const tempFile = join(tmpdir(), `test-omitted-${Date.now()}.fastq`);
+      try {
+        await seqops(toAsync([record])).writeFastq(tempFile, "IJ");
+        expect(await fs.readFile(tempFile, "utf-8")).toBe("@\nAC\n+\nIJ\n");
+      } finally {
+        await fs.unlink(tempFile);
+      }
+    });
+
     test("writes FASTQ sequences to file", async () => {
       const sequences = [createFastq("seq1", "ATCG", "IIII"), createFastq("seq2", "GGGG", "@@@@")];
 

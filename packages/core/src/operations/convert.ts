@@ -7,12 +7,10 @@
  */
 
 import { type } from "arktype";
-import {
-  createFastqRecord,
-  type FastqRecordInput,
-  withQuality,
-} from "@genotype-ts/core/constructors";
+import { Predicate } from "effect";
+import { withQuality } from "@genotype-ts/core/constructors";
 import { ValidationError } from "@genotype-ts/core/errors";
+import { GenotypeString } from "@genotype-ts/core/genotype-string";
 import type {
   AbstractSequence,
   FastaSequence,
@@ -323,16 +321,20 @@ function createFastqFromFasta(
   qualityChar: string,
   encoding: QualityEncoding
 ): FastqSequence {
-  const input: FastqRecordInput = {
+  const length = seq.sequence.length;
+  const quality = qualityChar.repeat(length);
+  const description = Predicate.isNotUndefined(seq.description)
+    ? { description: seq.description }
+    : {};
+  return {
+    format: "fastq",
     id: seq.id,
     sequence: seq.sequence,
-    quality: qualityChar.repeat(seq.length),
+    length,
+    quality: GenotypeString.fromString(quality),
     qualityEncoding: encoding,
+    ...description,
   };
-  if (seq.description !== undefined) {
-    return createFastqRecord({ ...input, description: seq.description });
-  }
-  return createFastqRecord(input);
 }
 
 /**

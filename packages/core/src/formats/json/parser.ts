@@ -6,15 +6,62 @@
  */
 
 import { type } from "arktype";
-import { Effect, Stream } from "effect";
+import { Effect, Match, Option, Predicate, Schema, Stream } from "effect";
+import { FastqRecordSchema } from "../../internal/fastq-record";
 import { FileError, ParseError } from "@genotype-ts/core/errors";
 import { createStream, readToString, mapPlatformError } from "@genotype-ts/core/io/file-reader";
 import { backendRuntime } from "@genotype-ts/core/backend/service";
 import { readLines } from "@genotype-ts/core/io/stream-utils";
-import { convertRecordToSequence } from "@genotype-ts/core/constructors";
+import { createFastaRecord } from "@genotype-ts/core/constructors";
 import type { AbstractSequence } from "@genotype-ts/core/types";
 import { deserializeJSON, deserializeJSONWrapped, jsonlToRows } from "./morphs";
-import type { JSONParseOptions } from "./types";
+import type { JSONParseOptions, SequenceRow } from "./types";
+
+const decodeFastqRecord = Schema.decodeUnknownSync(FastqRecordSchema);
+const detectSequenceFormat = Match.fn(
+  (row: SequenceRow, _source: "JSON" | "JSONL") => row.format
+).pipe(
+  Match.when("fasta", (): "fasta" => "fasta"),
+  Match.when("fastq", (): "fastq" => "fastq"),
+  Match.when(Predicate.isUndefined, (_format, row): "fasta" | "fastq" =>
+    Predicate.isUndefined(row.quality) ? "fasta" : "fastq"
+  ),
+  Match.orElse((format, _row, source) => {
+    throw new ParseError(`Unsupported sequence format: ${JSON.stringify(format)}`, source);
+  })
+);
+
+const rowToSequenceByFormat = Match.fn(
+  (format: "fasta" | "fastq", _row: SequenceRow, _options?: JSONParseOptions) => format
+).pipe(
+  Match.when("fastq", (_format, _selectedFormat, row, options) => {
+    return decodeFastqRecord({
+      id: row.id,
+      sequence: row.sequence,
+      quality: row.quality,
+      qualityEncoding: row.qualityEncoding ?? options?.qualityEncoding ?? "phred33",
+      description: row.description,
+      lineNumber: row.lineNumber,
+    });
+  }),
+  Match.when("fasta", (_format, _selectedFormat, row) => {
+    const sequence = Option.getOrThrowWith(
+      Option.fromUndefinedOr(row.sequence),
+      () => new ParseError("Missing required sequence for FASTA conversion", "FASTA")
+    );
+    const description = row.description || undefined;
+    return createFastaRecord({ id: row.id, sequence, description });
+  }),
+  Match.exhaustive
+);
+
+const mapJsonlError = Match.type<unknown>().pipe(
+  Match.when(Schema.isSchemaError, (error) => error),
+  Match.orElse((error) => {
+    const message = Predicate.isError(error) ? error.message : String(error);
+    return new ParseError(`JSONL parse error: ${message}`, "JSONL");
+  })
+);
 
 /**
  * Parser for JSON array format sequence files
@@ -88,13 +135,16 @@ export class JSONParser {
     const rowToSeq = this.rowToSequence.bind(this);
     const stream = Stream.unwrap(
       Effect.gen(function* () {
-        const content = yield* readToString(path, {});
-        const sequences = parseJsonContent(content, rowToSeq, options);
+        const content = yield* readToString(path, {}).pipe(
+          mapPlatformError(path, "read"),
+          Effect.mapError((e) => new FileError(e.message, path, "read", e.cause))
+        );
+        const sequences = yield* Effect.try({
+          try: () => parseJsonContent(content, rowToSeq, options),
+          catch: (error) => error,
+        });
         return Stream.fromIterable(sequences);
-      }).pipe(
-        mapPlatformError(path, "read"),
-        Effect.mapError((e) => new FileError(e.message, path, "read", e.cause))
-      )
+      })
     );
 
     yield* await backendRuntime.runPromise(Stream.toAsyncIterableEffect(stream));
@@ -141,43 +191,11 @@ export class JSONParser {
    *
    * @private
    */
-  private rowToSequence(
-    row: Record<string, unknown>,
-    options?: JSONParseOptions
-  ): AbstractSequence {
+  private rowToSequence(row: SequenceRow, options?: JSONParseOptions): AbstractSequence {
     // Detect format from row or use provided format
     const format = options?.format || this.detectFormat(row);
 
-    // Extract quality encoding with fallback chain
-    const qualityEncoding =
-      (row.qualityEncoding as "phred33" | "phred64" | "solexa") ||
-      options?.qualityEncoding ||
-      "phred33";
-
-    // Build record with required and optional fields
-    const record: {
-      id: string;
-      sequence: string;
-      quality?: string;
-      description?: string;
-      length?: number;
-    } = {
-      id: row.id as string,
-      sequence: row.sequence as string,
-    };
-
-    if (row.quality) {
-      record.quality = row.quality as string;
-    }
-    if (row.description) {
-      record.description = row.description as string;
-    }
-    if (row.length) {
-      record.length = row.length as number;
-    }
-
-    // Use shared conversion helper
-    return convertRecordToSequence(record, format, qualityEncoding);
+    return rowToSequenceByFormat(format, row, options);
   }
 
   /**
@@ -193,12 +211,8 @@ export class JSONParser {
    *
    * @private
    */
-  private detectFormat(row: Record<string, unknown>): "fasta" | "fastq" {
-    if (row.format) {
-      return row.format as "fasta" | "fastq";
-    }
-
-    return row.quality ? "fastq" : "fasta";
+  private detectFormat(row: SequenceRow): "fasta" | "fastq" {
+    return detectSequenceFormat(row, "JSON");
   }
 }
 
@@ -208,7 +222,7 @@ export class JSONParser {
  */
 function parseJsonContent(
   content: string,
-  rowToSequence: (row: Record<string, unknown>, options?: JSONParseOptions) => AbstractSequence,
+  rowToSequence: (row: SequenceRow, options?: JSONParseOptions) => AbstractSequence,
   options?: JSONParseOptions
 ): AbstractSequence[] {
   const arrayResult = deserializeJSON(content);
@@ -298,14 +312,8 @@ export class JSONLParser {
         const fileStream = yield* createStream(path, {});
         const lines = readLines(fileStream, "utf8");
 
-        return Stream.fromAsyncIterable(
-          parseRows(lines),
-          (e) =>
-            new ParseError(
-              `JSONL parse error: ${e instanceof Error ? e.message : String(e)}`,
-              "JSONL"
-            )
-        );
+        const rows = parseRows(lines);
+        return Stream.fromAsyncIterable(rows, mapJsonlError);
       }).pipe(
         mapPlatformError(path, "read"),
         Effect.mapError((e) => new FileError(e.message, path, "read", e.cause))
@@ -328,43 +336,11 @@ export class JSONLParser {
    *
    * @private
    */
-  private rowToSequence(
-    row: Record<string, unknown>,
-    options?: JSONParseOptions
-  ): AbstractSequence {
+  private rowToSequence(row: SequenceRow, options?: JSONParseOptions): AbstractSequence {
     // Detect format from row or use provided format
     const format = options?.format || this.detectFormat(row);
 
-    // Extract quality encoding with fallback chain
-    const qualityEncoding =
-      (row.qualityEncoding as "phred33" | "phred64" | "solexa") ||
-      options?.qualityEncoding ||
-      "phred33";
-
-    // Build record with required and optional fields
-    const record: {
-      id: string;
-      sequence: string;
-      quality?: string;
-      description?: string;
-      length?: number;
-    } = {
-      id: row.id as string,
-      sequence: row.sequence as string,
-    };
-
-    if (row.quality) {
-      record.quality = row.quality as string;
-    }
-    if (row.description) {
-      record.description = row.description as string;
-    }
-    if (row.length) {
-      record.length = row.length as number;
-    }
-
-    // Use shared conversion helper
-    return convertRecordToSequence(record, format, qualityEncoding);
+    return rowToSequenceByFormat(format, row, options);
   }
 
   /**
@@ -380,11 +356,7 @@ export class JSONLParser {
    *
    * @private
    */
-  private detectFormat(row: Record<string, unknown>): "fasta" | "fastq" {
-    if (row.format) {
-      return row.format as "fasta" | "fastq";
-    }
-
-    return row.quality ? "fastq" : "fasta";
+  private detectFormat(row: SequenceRow): "fasta" | "fastq" {
+    return detectSequenceFormat(row, "JSONL");
   }
 }

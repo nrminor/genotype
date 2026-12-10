@@ -9,7 +9,7 @@
 import { MemoryError, PairSyncError } from "@genotype-ts/core/errors";
 import { defaultExtractPairId } from "@genotype-ts/core/formats/fastq/paired";
 import type { AbstractSequence, FastqSequence, QualityEncoding } from "@genotype-ts/core/types";
-import { Effect } from "effect";
+import { Effect, Predicate } from "effect";
 import {
   BackendService,
   backendRuntime,
@@ -21,8 +21,7 @@ import type {
   PairSortOptions,
   PairedSequenceSorterHandle,
 } from "@genotype-ts/core/backend/types";
-import { createFastqRecord } from "@genotype-ts/core/constructors";
-import { GenotypeString, genotypeStringInternal } from "@genotype-ts/core/genotype-string";
+import { GenotypeString, genotypeStringInternal } from "../internal/genotype-string";
 
 import type { PairOptions } from "./pair";
 
@@ -405,17 +404,21 @@ function unpack(batch: PairBatch): PairWithOrphan<FastqSequence>[] {
   ): FastqSequence => {
     const names: QualityEncoding[] = ["phred33", "phred64", "solexa"];
     const qualityEncoding = names[encodings[i]!];
-    if (qualityEncoding === undefined) throw new Error("invalid paired FASTQ encoding");
-    return createFastqRecord({
+    if (Predicate.isUndefined(qualityEncoding)) throw new Error("invalid paired FASTQ encoding");
+    const sequence = GenotypeString.fromBytes(field(mate.sequenceData, mate.sequenceOffsets, i));
+    const description =
+      descriptions[i] === 1
+        ? { description: decoder.decode(field(mate.descriptionData, mate.descriptionOffsets, i)) }
+        : {};
+    return {
+      format: "fastq",
       id: decoder.decode(field(mate.nameData, mate.nameOffsets, i)),
-      description:
-        descriptions[i] === 1
-          ? decoder.decode(field(mate.descriptionData, mate.descriptionOffsets, i))
-          : undefined,
-      sequence: GenotypeString.fromBytes(field(mate.sequenceData, mate.sequenceOffsets, i)),
+      ...description,
+      sequence,
+      length: sequence.length,
       quality: GenotypeString.fromBytes(field(mate.qualityData, mate.qualityOffsets, i)),
       qualityEncoding,
-    });
+    };
   };
   const result: PairWithOrphan<FastqSequence>[] = [];
   for (let i = 0; i < batch.r1.count; i++) {

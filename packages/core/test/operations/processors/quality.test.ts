@@ -68,7 +68,7 @@ describe("QualityProcessor", () => {
     });
 
     test("bins with PacBio preset", async () => {
-      const sequences = [createFastqSequence("seq1", "ATCG", "!!!!&&&III")];
+      const sequences = [createFastqSequence("seq1", "ATCGATCGAT", "!!!!&&&III")];
 
       const processed = await collect(
         processor.process(createSource(sequences), {
@@ -82,7 +82,7 @@ describe("QualityProcessor", () => {
     });
 
     test("bins with Nanopore preset", async () => {
-      const sequences = [createFastqSequence("seq1", "ATCG", "!!!!&&&III")];
+      const sequences = [createFastqSequence("seq1", "ATCGATCGAT", "!!!!&&&III")];
 
       const processed = await collect(
         processor.process(createSource(sequences), {
@@ -117,7 +117,7 @@ describe("QualityProcessor", () => {
     });
 
     test("trims, filters, then bins quality", async () => {
-      const sequences = [createFastqSequence("seq1", "ATCGATCGATCG", "!!!IIIIIII!!!")];
+      const sequences = [createFastqSequence("seq1", "ATCGATCGATCGA", "!!!IIIIIII!!!")];
 
       const processed = await collect(
         processor.process(createSource(sequences), {

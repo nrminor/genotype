@@ -16,7 +16,7 @@ import {
   unpackFastqBatch,
 } from "@genotype-ts/core/formats/fastq/batch";
 import { ValidationError } from "@genotype-ts/core/errors";
-import { genotypeStringInternal } from "@genotype-ts/core/genotype-string";
+import { genotypeStringInternal } from "../../internal/genotype-string";
 import type {
   AbstractSequence,
   FastaSequence,

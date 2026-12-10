@@ -2,7 +2,7 @@
  * Merge checked paired-end FASTQ reads with the accelerated read-merge kernel.
  */
 
-import { createFastqRecord } from "@genotype-ts/core/constructors";
+import { Predicate } from "effect";
 import { packQualityStrings, packSequences, packStrings } from "@genotype-ts/core/backend/batch";
 import { mergePairedReadsBatch } from "@genotype-ts/core/backend/service";
 import {
@@ -290,11 +290,17 @@ function mergedRecord(
   const qualStart = result.qualityOffsets[index]!;
   const qualEnd = result.qualityOffsets[index + 1]!;
 
-  return createFastqRecord({
+  const sequence = GenotypeString.fromBytes(result.sequenceData.subarray(seqStart, seqEnd));
+  const description = Predicate.isNotUndefined(pair.r1.description)
+    ? { description: pair.r1.description }
+    : {};
+  return {
+    format: "fastq",
     id: pair.id,
-    sequence: GenotypeString.fromBytes(result.sequenceData.subarray(seqStart, seqEnd)),
+    sequence,
+    length: sequence.length,
     quality: GenotypeString.fromBytes(result.qualityData.subarray(qualStart, qualEnd)),
     qualityEncoding: pair.r1.qualityEncoding,
-    description: pair.r1.description,
-  });
+    ...description,
+  };
 }

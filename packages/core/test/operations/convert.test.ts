@@ -498,7 +498,7 @@ describe("ConvertProcessor", () => {
       // Real modern sequencing: high quality at start, degradation at end
       const modernRead = createFastqSequence(
         "NovaSeq_2024_read",
-        "ATCGATCGATCGATCGATCGATCGATCGATCGATCGATCGATCGATCGATCGATCGATCGATCGATCGATCGATCGATCGATCGATCGATCGATCGATCGATCG", // 100bp
+        "ATCG".repeat(25), // 100bp
         "JJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJIIIHHHGGGFFFEEEDDCCBBAAA!!!!!!!!!!", // Q40 degrading to Q0
         "phred33"
       );
@@ -523,7 +523,7 @@ describe("ConvertProcessor", () => {
         // Legacy HiSeq 2000 (Phred+64)
         yield createFastqSequence(
           "HiSeq_legacy",
-          "ATCGATCGATCGATCGATCGATCGATCGATCGATCGATCGATCGATCGATCGATCGATCGATCGATCGATCGATCGATCGATCGATCGATCGATCGATCGATCG",
+          "ATCG".repeat(25),
           "@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@", // Poor quality legacy
           "phred64"
         );
@@ -531,7 +531,7 @@ describe("ConvertProcessor", () => {
         // Modern NovaSeq (Phred+33)
         yield createFastqSequence(
           "NovaSeq_modern",
-          "GCTAGCTAGCTAGCTAGCTAGCTAGCTAGCTAGCTAGCTAGCTAGCTAGCTAGCTAGCTAGCTAGCTAGCTAGCTAGCTAGCTAGCTAGCTAGCTAGCTAGCT",
+          "GCTA".repeat(25),
           "JJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJJ", // High quality modern
           "phred33"
         );
@@ -710,28 +710,10 @@ describe("ConvertProcessor", () => {
 
   describe("Industry Edge Cases and Corruption Patterns", () => {
     test("handles quality string corruption with graceful error recovery", async () => {
-      // Test invalid ASCII characters (common file corruption scenario)
-      const corruptedSeq = createFastqSequence(
-        "corrupted_read",
-        "ATCGATCG",
-        "!!!!\x00!!!!", // Null byte corruption (ASCII 0)
-        "phred33"
-      );
-
-      // Should either process gracefully or throw helpful error
-      try {
-        const results = await collectResults(
-          processor.process(singleSequence(corruptedSeq), {
-            targetEncoding: "phred64",
-          })
-        );
-        // If it processes, should handle corruption appropriately
-        expect(results).toHaveLength(1);
-      } catch (error) {
-        // If it throws, should provide educational guidance
-        expect(error).toBeInstanceOf(Error);
-        expect((error as Error).message).toContain("ASCII range");
-      }
+      // Corrupt input is rejected at construction, before conversion begins.
+      expect(() =>
+        createFastqSequence("corrupted_read", "ATCGATCG", "!!!\x00!!!!", "phred33")
+      ).toThrow();
     });
 
     test("handles mixed-encoding files (real-world workflow corruption)", async () => {
@@ -782,7 +764,12 @@ describe("ConvertProcessor", () => {
       ];
 
       for (const testCase of edgeCases) {
-        const seq = createFastqSequence("edge_test", "ATCGATCG", testCase.quality, "phred33");
+        const seq = createFastqSequence(
+          "edge_test",
+          "A".repeat(testCase.quality.length),
+          testCase.quality,
+          "phred33"
+        );
 
         const results = await collectResults(
           processor.process(singleSequence(seq), {
@@ -874,6 +861,21 @@ describe("Format conversions", () => {
   });
 
   describe("fa2fq", () => {
+    test("preserves an omitted operation ID and uses actual sequence length", async () => {
+      const fasta: FastaSequence = {
+        ...createFastaSequence("source", "AC"),
+        id: "",
+        length: 99,
+        description: "",
+      };
+      const results: FastqSequence[] = [];
+      for await (const seq of fa2fq(singleFastaSequence(fasta))) results.push(seq);
+      expect(results[0]!.id).toBe("");
+      expect(results[0]!.length).toBe(2);
+      expect(results[0]!.quality.toString()).toBe("II");
+      expect(results[0]!.description).toBe("");
+    });
+
     test("converts FASTA to FASTQ with default quality", async () => {
       const fastaSeqs: FastaSequence[] = [
         { ...createFastaSequence("seq1", "ATCGATCG"), description: "test sequence" },

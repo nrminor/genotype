@@ -8,10 +8,13 @@
 
 import { SeqOps } from "@genotype-ts/core/seqops";
 import { convertRecordToSequence } from "@genotype-ts/core/constructors";
-import type { AbstractSequence } from "@genotype-ts/core/types";
+import { FastqSequenceSchema, type AbstractSequence } from "@genotype-ts/core/types";
+import { Match, Predicate, Schema } from "effect";
 import "@genotype-ts/tabular/seqops-ext";
 import { readParquet, type ParquetReadOptions, type ParquetRow } from "./reader";
 import { type ParquetWriteOptions } from "./writer";
+
+const decodeFastq = Schema.decodeUnknownSync(FastqSequenceSchema);
 
 /**
  * Options for reading parquet files as sequences.
@@ -24,6 +27,36 @@ export interface ParquetSequenceReadOptions extends ParquetReadOptions {
   /** AbortSignal for cancellation */
   signal?: AbortSignal;
 }
+
+const rowToSequenceByFormat = Match.fn(
+  (
+    format: "fasta" | "fastq",
+    _row: ParquetRow,
+    _id: string,
+    _sequence: string,
+    _description: string | undefined,
+    _options?: ParquetSequenceReadOptions
+  ) => format
+).pipe(
+  Match.when("fastq", (_format, _selectedFormat, row, id, sequence, description, options) =>
+    decodeFastq({
+      id,
+      sequence,
+      quality: row.quality,
+      qualityEncoding: options?.qualityEncoding ?? "phred33",
+      format: "fastq",
+      length: sequence.length,
+      ...(Predicate.isNotUndefined(description) && { description }),
+    })
+  ),
+  Match.when("fasta", (_format, _selectedFormat, _row, id, sequence, description) =>
+    convertRecordToSequence(
+      { id, sequence, ...(Predicate.isNotUndefined(description) && { description }) },
+      "fasta"
+    )
+  ),
+  Match.exhaustive
+);
 
 /**
  * Convert a ParquetRow to an AbstractSequence.
@@ -41,22 +74,10 @@ function rowToSequence(row: ParquetRow, options?: ParquetSequenceReadOptions): A
     );
   }
 
-  const quality = typeof row.quality === "string" ? row.quality : undefined;
-  const description = typeof row.description === "string" ? row.description : undefined;
-  const format = options?.format ?? (quality ? "fastq" : "fasta");
+  const description = Predicate.isString(row.description) ? row.description : undefined;
+  const format = options?.format ?? (Predicate.isUndefined(row.quality) ? "fasta" : "fastq");
 
-  if (format === "fastq" && quality) {
-    return convertRecordToSequence(
-      { id, sequence, quality, ...(description !== undefined && { description }) },
-      "fastq",
-      options?.qualityEncoding ?? "phred33"
-    );
-  }
-
-  return convertRecordToSequence(
-    { id, sequence, ...(description !== undefined && { description }) },
-    "fasta"
-  );
+  return rowToSequenceByFormat(format, row, id, sequence, description, options);
 }
 
 declare module "@genotype-ts/core/seqops" {

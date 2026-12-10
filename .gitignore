@@ -62,6 +62,8 @@
 # Main TypeScript source
 !/packages/core/src/
 !/packages/core/src/*.ts
+!/packages/core/src/internal/
+!/packages/core/src/internal/*.ts
 !/packages/core/src/formats/
 !/packages/core/src/formats/*.ts
 !/packages/core/src/formats/bam/
@@ -130,6 +132,8 @@
 !/packages/core/test/
 !/packages/core/test/formats/
 !/packages/core/test/formats/*.test.ts
+!/packages/core/test/formats/fastq/
+!/packages/core/test/formats/fastq/*.test.ts
 !/packages/core/test/compression/
 !/packages/core/test/compression/*.test.ts
 !/packages/core/test/io/
@@ -166,6 +170,8 @@
 # Source
 !/packages/tabular/src/
 !/packages/tabular/src/*.ts
+!/packages/tabular/src/internal/
+!/packages/tabular/src/internal/*.ts
 !/packages/tabular/src/dsv/
 !/packages/tabular/src/dsv/*.ts
 # Tests

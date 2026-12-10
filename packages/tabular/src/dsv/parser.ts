@@ -11,7 +11,7 @@ import { dsvFormat } from "d3-dsv";
 import { CompressionDetector } from "@genotype-ts/core/compression/detector";
 import { wrapStream as wrapGzipStream } from "@genotype-ts/core/compression/gzip";
 import { wrapStream as wrapZstdStream } from "@genotype-ts/core/compression/zstd";
-import { Effect, Stream } from "effect";
+import { Effect, Predicate, Stream } from "effect";
 import {
   CompressionError,
   DSVParseError,
@@ -28,6 +28,7 @@ import type { DSVParserOptions, DSVRecord } from "./types";
 import { calculateBaseCount, calculateGC, calculateGCSkew, removeBOM } from "./utils";
 import { DSVParserOptionsSchema } from "./validation";
 import { IOLayer } from "@genotype-ts/core/io/layers";
+import { requireFastqFields } from "../internal/fastq-dsv";
 
 /**
  * DSV parser backed by d3-dsv
@@ -39,6 +40,7 @@ import { IOLayer } from "@genotype-ts/core/io/layers";
 export class DSVParser extends AbstractParser<DSVRecord, DSVParserOptions> {
   private delimiter: string;
   private headers: string[] | null = null;
+  private readonly requireFastqFields: boolean;
 
   protected getDefaultOptions(): Partial<DSVParserOptions> {
     return {
@@ -53,7 +55,7 @@ export class DSVParser extends AbstractParser<DSVRecord, DSVParserOptions> {
     };
   }
 
-  constructor(options: DSVParserOptions = {}) {
+  constructor(options: DSVParserOptions & { [requireFastqFields]?: boolean } = {}) {
     const validation = DSVParserOptionsSchema(options);
     if (validation instanceof type.errors) {
       throw new ValidationError(`Invalid DSV parser options: ${validation.summary}`);
@@ -81,6 +83,9 @@ export class DSVParser extends AbstractParser<DSVRecord, DSVParserOptions> {
     }
 
     super(processedOptions);
+
+    const fastqFieldsOption = options[requireFastqFields];
+    this.requireFastqFields = Predicate.isBoolean(fastqFieldsOption) && fastqFieldsOption;
 
     this.delimiter = this.options.autoDetectDelimiter
       ? ""
@@ -138,7 +143,41 @@ export class DSVParser extends AbstractParser<DSVRecord, DSVParserOptions> {
       const parser = dsvFormat(this.delimiter);
       const records: DSVRecord[] = [];
 
-      if (this.options.header) {
+      if (this.requireFastqFields) {
+        const rows = yield* Effect.try({
+          try: () => parser.parseRows(text),
+          catch: (cause) => {
+            const detail = Predicate.isError(cause) ? cause.message : String(cause);
+            return new TabularParseError({ message: `DSV parse failed: ${detail}`, cause });
+          },
+        });
+        const hasHeader = Boolean(this.options.header);
+        const firstDataRow = hasHeader ? 1 : 0;
+        this.headers = hasHeader ? (rows[0] ?? []) : ["id", "sequence", "quality", "description"];
+        const sequenceIndex = this.headers.lastIndexOf("sequence");
+        const qualityIndex = this.headers.lastIndexOf("quality");
+        for (let i = firstDataRow; i < rows.length; i++) {
+          const fields = rows[i]!;
+          const isSkippedEmptyRow =
+            !hasHeader && this.options.skipEmptyLines && fields.length === 1 && !fields[0];
+          if (isSkippedEmptyRow) continue;
+
+          const missingRequiredField =
+            sequenceIndex < 0 ||
+            qualityIndex < 0 ||
+            Predicate.isUndefined(fields[sequenceIndex]) ||
+            Predicate.isUndefined(fields[qualityIndex]);
+          if (missingRequiredField) {
+            const error = new TabularParseError({
+              message: "Missing required FASTQ sequence or quality field",
+              line: i + 1,
+            });
+            return yield* Effect.fail(error);
+          }
+          const record = this.createRecord(fields, i + 1);
+          if (record) records.push(record);
+        }
+      } else if (this.options.header) {
         const parsed = yield* Effect.try({
           try: () => parser.parse(text),
           catch: (cause) =>

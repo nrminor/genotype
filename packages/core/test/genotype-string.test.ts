@@ -1,13 +1,61 @@
 import { describe, expect, test } from "vitest";
 import { inspect } from "node:util";
-import {
-  GenotypeString,
-  genotypeStringInternal,
-  CharSet,
-  Bases,
-} from "@genotype-ts/core/genotype-string";
+import { GenotypeString, CharSet, Bases } from "@genotype-ts/core/genotype-string";
+import { genotypeStringInternal } from "../src/internal/genotype-string";
 
 describe("GenotypeString", () => {
+  describe("ownership", () => {
+    test("copies Buffer input and isolates exported bytes and slices", () => {
+      const input = Buffer.from("ATCG");
+      const alias = input.subarray(0);
+      const gs = GenotypeString.fromBytes(input);
+      const slice = gs.slice(1, 3);
+      const substring = gs.substring(1, 3);
+      const output = gs.toBytes();
+      alias[1] = 88;
+      output[2] = 88;
+      expect(gs.toString()).toBe("ATCG");
+      expect(slice.toString()).toBe("TC");
+      expect(substring.toString()).toBe("TC");
+      expect(output.constructor).toBe(Uint8Array);
+      const backing = genotypeStringInternal.mutableBytes(gs);
+      backing[1] = 88;
+      genotypeStringInternal.invalidate(gs, backing);
+      expect(slice.toString()).toBe("TC");
+      expect(substring.toString()).toBe("TC");
+    });
+
+    test("copies subclass input and restoration buffers", () => {
+      class Bytes extends Uint8Array {}
+      const input = new Bytes([65, 84]);
+      const gs = GenotypeString.fromBytes(input);
+      input[0] = 88;
+      expect(gs.toString()).toBe("AT");
+      const restored = Buffer.from("CG");
+      genotypeStringInternal.invalidate(gs, restored);
+      restored[0] = 88;
+      expect(genotypeStringInternal.mutableBytes(gs).constructor).toBe(Uint8Array);
+      expect(gs.toString()).toBe("CG");
+      const borrowed = genotypeStringInternal.mutableBytes(gs);
+      genotypeStringInternal.invalidate(gs, borrowed);
+      borrowed[0] = 88;
+      expect(gs.toString()).toBe("CG");
+    });
+
+    test("preserves string-backed identity and independent slices", () => {
+      const gs = GenotypeString.fromString("ATCG");
+      expect(GenotypeString.fromString(gs)).toBe(gs);
+      const slice = gs.slice(1, 3);
+      const substring = gs.substring(1, 3);
+      const bytes = genotypeStringInternal.mutableBytes(gs);
+      bytes[1] = 88;
+      genotypeStringInternal.invalidate(gs, bytes);
+      expect(gs.toString()).toBe("AXCG");
+      expect(slice.toString()).toBe("TC");
+      expect(substring.toString()).toBe("TC");
+    });
+  });
+
   describe("factory methods", () => {
     test("fromString creates a string-backed instance", () => {
       const gs = GenotypeString.fromString("ATCG");
@@ -1009,7 +1057,7 @@ describe("GenotypeString", () => {
     });
 
     test("concatenates multiple parts", () => {
-      const parts = ["AT", "CG", "NN", "GC", "TA"].map(GenotypeString.fromString);
+      const parts = ["AT", "CG", "NN", "GC", "TA"].map((part) => GenotypeString.fromString(part));
       const result = GenotypeString.concat(...parts);
       expect(result.toString()).toBe("ATCGNNGCTA");
     });

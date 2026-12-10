@@ -2,8 +2,15 @@
  * Tests for FASTQ format parsing and writing
  */
 
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { getNodeNativeKernelSync } from "@genotype-ts/core/backend/node-native";
+import { createFastqRecord } from "@genotype-ts/core/constructors";
+import { FastqWriter } from "@genotype-ts/core/formats/fastq/writer";
 import { collectAsync } from "../utils/iterables";
 import { describe, expect, test } from "vitest";
+import { Schema, SchemaIssue } from "effect";
 import "../matchers";
 import { FastqParser, type FastqSequence } from "@genotype-ts/core/index";
 import {
@@ -294,10 +301,20 @@ ATCGATCG
 III\x00III\x01`; // Non-printable characters in quality
 
       const parser = new FastqParser();
-      const sequences = await collectAsync(parser.parseString(invalidQualityChars));
-
-      // Noodles accepts these — the parser doesn't reject non-printable quality bytes
-      expect(sequences).toHaveLength(1);
+      let failure: unknown;
+      try {
+        await collectAsync(parser.parseString(invalidQualityChars));
+      } catch (error) {
+        failure = error;
+      }
+      expect(Schema.isSchemaError(failure)).toBe(true);
+      if (!Schema.isSchemaError(failure)) throw new Error("Expected a SchemaError");
+      expect(SchemaIssue.makeFormatterStandardSchemaV1()(failure.issue).issues[0]?.path).toEqual([
+        "records",
+        0,
+        "quality",
+        3,
+      ]);
     });
 
     test("should reject malformed headers", async () => {
@@ -556,4 +573,37 @@ IIIIIIII`;
 
     expect(sequences[0]!.sequence).toEqualSequence("ATCGXYZ");
   });
+});
+
+test("native FASTQ file reader and writer preserve an empty record between records", async () => {
+  expect(getNodeNativeKernelSync(), "native addon must be available for this test").toBeDefined();
+  const dir = await mkdtemp(join(tmpdir(), "fastq-empty-"));
+  const path = join(dir, "reads.fastq");
+  const records = [
+    createFastqRecord({ id: "first", sequence: "a", quality: "@", qualityEncoding: "phred64" }),
+    createFastqRecord({ id: "empty", sequence: "", quality: "", qualityEncoding: "phred64" }),
+    createFastqRecord({ id: "last", sequence: "C", quality: "I", qualityEncoding: "phred64" }),
+  ];
+  async function* input() {
+    yield* records;
+  }
+  try {
+    await new FastqWriter().writeFile(path, input());
+    const written = await readFile(path, "utf8");
+    expect(written).toContain("@empty\n\n+\n\n");
+    const parser = new FastqParser({ qualityEncoding: "phred64" });
+    const parsed = await collectAsync(parser.parseFile(path));
+    expect(
+      parsed.map((r) => [r.id, r.sequence.toString(), r.quality.toString(), r.qualityEncoding])
+    ).toEqual([
+      ["first", "a", "@", "phred64"],
+      ["empty", "", "", "phred64"],
+      ["last", "C", "I", "phred64"],
+    ]);
+    const noFinalNewline = await collectAsync(parser.parseString(written.replace(/\n$/, "")));
+    expect(noFinalNewline.map((r) => r.id)).toEqual(["first", "empty", "last"]);
+    expect(parsed[0]?.sequence.toString()).toBe("a");
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
 });

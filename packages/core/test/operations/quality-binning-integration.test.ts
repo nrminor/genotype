@@ -228,8 +228,8 @@ describe("binQuality - Compression Effectiveness", () => {
     const sequences = [
       createFastqSequence(
         "seq1",
-        "ATCGATCGATCGATCGATCGATCG",
-        "!\"#$%&'()*+,-./0123456" // 24 unique chars
+        "ATCGATCGATCGATCGATCGAT",
+        "!\"#$%&'()*+,-./0123456" // 22 unique chars
       ),
     ];
 

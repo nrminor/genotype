@@ -10,10 +10,12 @@
  *
  */
 
-import { createFastqRecord } from "@genotype-ts/core/constructors";
+import { Predicate, Schema, SchemaIssue } from "effect";
+import { GenotypeString } from "@genotype-ts/core/genotype-string";
 import { FastaWriter, FastqWriter } from "@genotype-ts/core/formats";
 import { JSONLParser, type JSONParseOptions, JSONParser } from "@genotype-ts/core/formats/json";
 import { openForWriting } from "@genotype-ts/core/io/file-writer";
+import { QualitySchema } from "../internal/fastq-record";
 import type {
   AbstractSequence,
   AlignmentRecord,
@@ -86,6 +88,8 @@ import { KmerSet, SequenceSet } from "./types";
 import { type UniqueOptions, UniqueProcessor } from "./unique";
 import { ValidateProcessor } from "./validate";
 import { WindowsProcessor } from "./windows";
+
+const decodeQualityPattern = Schema.decodeUnknownSync(QualitySchema);
 
 /**
  * Main SeqOps class providing fluent interface for sequence operations
@@ -1692,29 +1696,45 @@ export class SeqOps<T extends AbstractSequence> {
    */
   async writeFastq(path: string, defaultQuality: string = "I"): Promise<void> {
     const writer = new FastqWriter();
+    let checkedPattern: string | undefined;
 
     await openForWriting(path, async (handle) => {
       for await (const seq of this.source) {
-        let fastqSeq: FastqSequence;
-
+        const length = seq.sequence.length;
+        let qualityInput: FastqSequence["quality"] | string;
+        let qualityEncoding: FastqSequence["qualityEncoding"];
         if (this.isQualityScoreBearing(seq)) {
-          fastqSeq = createFastqRecord({
-            id: seq.id,
-            sequence: seq.sequence,
-            quality: seq.quality,
-            qualityEncoding: seq.qualityEncoding,
-            description: seq.description,
-          });
+          qualityInput = seq.quality;
+          qualityEncoding = seq.qualityEncoding;
         } else {
-          const qualityString = defaultQuality.repeat(seq.length).substring(0, seq.length);
-          fastqSeq = createFastqRecord({
-            id: seq.id,
-            sequence: seq.sequence,
-            quality: qualityString,
-            qualityEncoding: "phred33",
-            description: seq.description,
-          });
+          if (length > 0 && Predicate.isUndefined(checkedPattern)) {
+            checkedPattern = decodeQualityPattern({ quality: defaultQuality, encoding: "phred33" });
+          }
+          qualityInput = (checkedPattern ?? "").repeat(length).substring(0, length);
+          qualityEncoding = "phred33";
         }
+        if (qualityInput.length !== length) {
+          const issue = new SchemaIssue.InvalidValue({
+            message: "Sequence and quality lengths differ",
+          });
+          const qualityIssue = new SchemaIssue.Pointer(["quality"], issue);
+          throw new Schema.SchemaError(qualityIssue);
+        }
+        const quality = Predicate.isString(qualityInput)
+          ? GenotypeString.fromString(qualityInput)
+          : qualityInput;
+        const description = Predicate.isNotUndefined(seq.description)
+          ? { description: seq.description }
+          : {};
+        const fastqSeq: FastqSequence = {
+          format: "fastq",
+          id: seq.id,
+          sequence: seq.sequence,
+          length,
+          quality,
+          qualityEncoding,
+          ...description,
+        };
 
         const formatted = writer.formatSequence(fastqSeq);
         await handle.writeString(formatted);

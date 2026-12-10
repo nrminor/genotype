@@ -9,7 +9,10 @@
  * @module
  */
 
+import { Match, Schema } from "effect";
 import { GenotypeString } from "./genotype-string";
+import { FastqRecordSchema, type FastqRecordInput } from "./internal/fastq-record";
+export type { FastqRecordInput } from "./internal/fastq-record";
 import type {
   AbstractSequence,
   AlignmentRecord,
@@ -18,6 +21,9 @@ import type {
   KmerSequence,
   QualityEncoding,
 } from "./types";
+
+const decodeFastqInput = Schema.decodeSync(FastqRecordSchema);
+const decodeUnknownFastqInput = Schema.decodeUnknownSync(FastqRecordSchema);
 
 /**
  * Input fields for creating a FASTA record.
@@ -47,41 +53,14 @@ export function createFastaRecord(input: FastaRecordInput): FastaSequence {
 }
 
 /**
- * Input fields for creating a FASTQ record.
+ * Construct an owned FASTQ record, deriving format and length.
  *
- * Both `sequence` and `quality` accept either a plain string or an
- * existing GenotypeString. Plain strings are wrapped automatically.
- */
-export interface FastqRecordInput {
-  readonly id: string;
-  readonly sequence: GenotypeString | string;
-  readonly quality: GenotypeString | string;
-  readonly qualityEncoding: QualityEncoding;
-  readonly description?: string | undefined;
-  readonly lineNumber?: number | undefined;
-  readonly qualityScores?: number[] | undefined;
-  readonly qualityStats?:
-    | {
-        readonly mean: number;
-        readonly min: number;
-        readonly max: number;
-        readonly lowQualityBases: number;
-      }
-    | undefined;
-}
-
-/**
- * Creates a fully typed FASTQ record from the given fields.
- *
- * The `length` field is derived from the sequence. The `format`
- * discriminant is set automatically. Optional fields from the input
- * are carried through as-is.
+ * Invalid input throws Effect's structured SchemaError. Sequence case and
+ * printable ASCII are preserved; quality text and encoding are authoritative.
+ * Optional undefined keys normalize to absence. Unrecognized fields are dropped.
  */
 export function createFastqRecord(input: FastqRecordInput): FastqSequence {
-  const sequence = GenotypeString.fromString(input.sequence);
-  const quality = GenotypeString.fromString(input.quality);
-  const { sequence: _s, quality: _q, ...rest } = input;
-  return { ...rest, format: "fastq", sequence, quality, length: sequence.length } as FastqSequence;
+  return decodeFastqInput(input);
 }
 
 /**
@@ -185,6 +164,30 @@ export function withQuality<T extends { quality: GenotypeString }>(
   return { ...record, quality: GenotypeString.fromString(quality) } as T;
 }
 
+const convertByFormat = Match.fn(
+  (
+    format: "fasta" | "fastq",
+    _record: {
+      id: string;
+      sequence: string;
+      quality?: string;
+      description?: string;
+      length?: number;
+    },
+    _qualityEncoding: QualityEncoding
+  ) => format
+).pipe(
+  Match.when("fasta", (_selected, _format, { id, sequence, description }) =>
+    createFastaRecord({ id, sequence, description })
+  ),
+  Match.when(
+    "fastq",
+    (_selected, _format, { id, sequence, quality, description }, qualityEncoding) =>
+      decodeUnknownFastqInput({ id, sequence, quality, qualityEncoding, description })
+  ),
+  Match.exhaustive
+);
+
 /**
  * Convert a plain record object to a typed sequence.
  *
@@ -222,7 +225,7 @@ export function convertRecordToSequence(
   },
   format: "fasta" | "fastq",
   qualityEncoding?: "phred33" | "phred64" | "solexa"
-): AbstractSequence;
+): FastaSequence | FastqSequence;
 export function convertRecordToSequence(
   record: {
     id: string;
@@ -233,11 +236,6 @@ export function convertRecordToSequence(
   },
   format: "fasta" | "fastq" = "fasta",
   qualityEncoding: "phred33" | "phred64" | "solexa" = "phred33"
-): AbstractSequence {
-  const { id, sequence, quality, description } = record;
-
-  if (format === "fastq" && quality) {
-    return createFastqRecord({ id, sequence, quality, qualityEncoding, description });
-  }
-  return createFastaRecord({ id, sequence, description });
+): FastaSequence | FastqSequence {
+  return convertByFormat(format, record, qualityEncoding);
 }

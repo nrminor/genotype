@@ -11,7 +11,7 @@
  * paired-read workflows can operate on the same typed record shape.
  */
 
-import { Effect, Option, Stream } from "effect";
+import { Effect, Match, Option, Predicate, Schema, SchemaIssue, Stream } from "effect";
 import { createFastqRecord } from "@genotype-ts/core/constructors";
 import { FileError, ParseError } from "@genotype-ts/core/errors";
 import type { FastqReaderHandle } from "@genotype-ts/core/backend/types";
@@ -20,14 +20,37 @@ import { detectEncoding } from "@genotype-ts/core/operations/core/quality";
 import type { FastqSequence, QualityEncoding } from "@genotype-ts/core/types";
 import { AbstractParser } from "@genotype-ts/core/formats/abstract-parser";
 import type { FastqParserOptions } from "./types";
-import { unpackFastqBatch } from "./batch";
+import {
+  admitFastqBatch,
+  checkFastqBatch,
+  firstQualitySample,
+  type CheckedFastqBatch,
+} from "../../internal/fastq-batch";
+import { QualityEncodingSchema } from "../../internal/fastq-record";
 
 const DEFAULT_BATCH_SIZE = 4096;
+
+const validateEncoding = Schema.decodeUnknownSync(
+  Schema.Union([QualityEncodingSchema, Schema.Literal("auto")])
+);
+
+const resolveEncoding = Match.fn(
+  (encoding: QualityEncoding | "auto", _checked: CheckedFastqBatch) => encoding
+).pipe(
+  Match.when("auto", (_selected, _encoding, checked): QualityEncoding => {
+    try {
+      return detectEncoding(firstQualitySample(checked));
+    } catch {
+      return "phred33";
+    }
+  }),
+  Match.orElse((encoding) => encoding)
+);
 
 function fastqRecords(
   acquire: Effect.Effect<FastqReaderHandle, FileError | ParseError, BackendService>,
   encodingOption: QualityEncoding | "auto"
-): Stream.Stream<FastqSequence, FileError | ParseError, BackendService> {
+): Stream.Stream<FastqSequence, FileError | ParseError | Schema.SchemaError, BackendService> {
   return Stream.unwrap(
     Effect.gen(function* () {
       const reader = yield* Effect.acquireRelease(acquire, (r) => Effect.sync(() => r.close()));
@@ -42,31 +65,22 @@ function fastqRecords(
               return [[], Option.none<number>()] as const;
             }
 
+            const checked = checkFastqBatch(batch, recordIndex);
+            if (checked.count === 0) return [[], Option.some(recordIndex)] as const;
+
             // Detect encoding from the first batch's quality data if set to auto
-            if (detectedEncoding === undefined) {
-              if (encodingOption === "auto") {
-                try {
-                  const firstQualEnd = batch.qualityOffsets[1] ?? batch.qualityData.length;
-                  const sampleQuality = new TextDecoder().decode(
-                    batch.qualityData.subarray(0, firstQualEnd)
-                  );
-                  detectedEncoding = detectEncoding(sampleQuality);
-                } catch {
-                  detectedEncoding = "phred33";
-                }
-              } else {
-                detectedEncoding = encodingOption;
-              }
+            if (Predicate.isUndefined(detectedEncoding)) {
+              detectedEncoding = resolveEncoding(encodingOption, checked);
             }
 
-            const records = [...unpackFastqBatch(batch, detectedEncoding)];
+            const records = admitFastqBatch(checked, detectedEncoding, recordIndex);
             return [records, Option.some(recordIndex + records.length)] as const;
           },
-          catch: (e) =>
-            new ParseError(
-              `Failed to read FASTQ batch: ${e instanceof Error ? e.message : String(e)}`,
-              "FASTQ"
-            ),
+          catch: (error) => {
+            if (Schema.isSchemaError(error)) return error;
+            const message = Predicate.isError(error) ? error.message : String(error);
+            return new ParseError(`Failed to read FASTQ batch: ${message}`, "FASTQ");
+          },
         })
       );
     })
@@ -135,14 +149,24 @@ export class FastqParser extends AbstractParser<FastqSequence, FastqParserOption
   }
 
   async *parseFile(filePath: string): AsyncIterable<FastqSequence> {
-    const encoding = this.options.qualityEncoding ?? "auto";
+    const encoding = validateEncoding(this.options.qualityEncoding ?? "auto");
     yield* await backendRuntime.runPromise(
       Stream.toAsyncIterableEffect(fastqRecords(acquireFastqReaderFromPath(filePath), encoding))
     );
   }
 
   async *parseString(data: string): AsyncIterable<FastqSequence> {
-    const encoding = this.options.qualityEncoding ?? "auto";
+    const encoding = validateEncoding(this.options.qualityEncoding ?? "auto");
+    // In Unicode mode, paired surrogates are a single code point outside this range.
+    // Reject lone surrogates before TextEncoder can replace them with U+FFFD.
+    const malformed = data.search(/[\uD800-\uDFFF]/u);
+    if (malformed !== -1) {
+      const issue = new SchemaIssue.InvalidValue({
+        message: "Text contains an unpaired UTF-16 surrogate",
+      });
+      const pointer = new SchemaIssue.Pointer(["input", malformed], issue);
+      throw new Schema.SchemaError(pointer);
+    }
     const bytes = new TextEncoder().encode(data);
     yield* await backendRuntime.runPromise(
       Stream.toAsyncIterableEffect(fastqRecords(acquireFastqReaderFromBytes(bytes), encoding))
@@ -150,6 +174,7 @@ export class FastqParser extends AbstractParser<FastqSequence, FastqParserOption
   }
 
   async *parse(stream: ReadableStream<Uint8Array>): AsyncIterable<FastqSequence> {
+    const encoding = validateEncoding(this.options.qualityEncoding ?? "auto");
     const chunks: Uint8Array[] = [];
     const streamReader = stream.getReader();
     try {
@@ -170,7 +195,6 @@ export class FastqParser extends AbstractParser<FastqSequence, FastqParserOption
       offset += chunk.length;
     }
 
-    const encoding = this.options.qualityEncoding ?? "auto";
     yield* await backendRuntime.runPromise(
       Stream.toAsyncIterableEffect(fastqRecords(acquireFastqReaderFromBytes(combined), encoding))
     );

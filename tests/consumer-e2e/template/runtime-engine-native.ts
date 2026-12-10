@@ -3,6 +3,9 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { FastqParser, seqops } from "@genotype-ts/core";
+import { createFastqRecord } from "@genotype-ts/core/constructors";
+import { FastqSequenceSchema } from "@genotype-ts/core/types";
+import { Schema } from "effect";
 
 const dir = await mkdtemp(join(tmpdir(), "genotype-native-smoke-"));
 try {
@@ -19,6 +22,28 @@ try {
     ["AACCGGTA", "TTTTCCCC"]
   );
   console.log("Installed native FASTQ read, sort, and dedup passed");
+  async function* namedReads() {
+    yield createFastqRecord({
+      id: "first",
+      sequence: "A",
+      quality: "I",
+      qualityEncoding: "phred33",
+    });
+    yield createFastqRecord({
+      id: "second",
+      sequence: "C",
+      quality: "I",
+      qualityEncoding: "phred33",
+    });
+  }
+  const omitted = await seqops(namedReads())
+    .sort({ by: "sequence", memoryBudget: 1, codec: { name: "omitted" }, dedup: "id" })
+    .collect();
+  assert.deepEqual(
+    omitted.map((row) => [row.id, row.sequence.toString()]),
+    [["", "A"]]
+  );
+  assert.throws(() => Schema.decodeUnknownSync(FastqSequenceSchema)(omitted[0]));
   const parser = new FastqParser();
   const left = seqops(parser.parseString("@z\nT\n+\n!\n@p/1\nC\n+\n!\n"));
   const right = seqops(parser.parseString("@a\nA\n+\n!\n@p/2\nG\n+\n!\n"));

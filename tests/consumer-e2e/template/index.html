@@ -6,14 +6,15 @@
   </head>
   <body>
     <script type="module">
-      import { BackendService, backendRuntime, FastaParser, FastqParser, seqops } from "@genotype-ts/core";
-      import { createFastqSequenceSorter } from "@genotype-ts/core/backend";
+      import { Predicate, Schema } from "effect";
+      import { BackendService, backendRuntime, FastaParser, FastqParser, FastqWriter, seqops } from "@genotype-ts/core";
+      import { BackendUnavailableError, WasmInitializationError, createFastqSequenceSorter } from "@genotype-ts/core/backend";
 
       const encode = new TextEncoder();
       const decode = new TextDecoder();
       const batch = (name, description, sequence, quality) => {
         const result = { count: 1 };
-        for (const [field, text] of Object.entries({ name, description, sequence, quality })) {
+        for (const [field, text] of [["name", name], ["description", description], ["sequence", sequence], ["quality", quality]]) {
           const bytes = encode.encode(text);
           result[`${field}Data`] = bytes;
           result[`${field}Offsets`] = new Uint32Array([0, bytes.length]);
@@ -27,14 +28,23 @@
 
       try {
         const kind = (await backendRuntime.runPromise(BackendService)).kind;
-        const inputs = {
-          fasta: [new FastaParser(), ">b desc b\nTT\n>a desc a\nAA\n>dup\nAA\n"],
-          fastq: [new FastqParser(), "@b desc b\nTT\n+\n!!\n@a desc a\nAA\n+\nII\n@dup\nAA\n+\n##\n"],
-        };
+        const inputs = [
+          ["fasta", new FastaParser(), ">b desc b\nTT\n>a desc a\nAA\n>dup\nAA\n"],
+          ["fastq", new FastqParser(), "@b desc b\nTT\n+\n!!\n@a desc a\nAA\n+\nII\n@dup\nAA\n+\n##\n"],
+        ];
+        const parser = new FastqParser();
+        const writer = new FastqWriter();
+        const encoded = await writer.toBytes(parser.parseString("@test\nA\n+\n!\n"));
+        let pulled = false;
+        async function* source() { pulled = true; }
+        const unavailable = await writer.writeFile("out", source()).then(
+          () => false,
+          Schema.is(BackendUnavailableError)
+        );
         const rows = {};
         const retained = {};
         const cleanup = {};
-        for (const [format, [parser, input]] of Object.entries(inputs)) {
+        for (const [format, parser, input] of inputs) {
           const sorted = await seqops(parser.parseString(input)).sort({ dedup: "sequence" }).collect();
           rows[format] = sorted.map((row) => [
             row.id,
@@ -60,7 +70,7 @@
         let closeCount = 0;
         backendRuntime.runPromise = async function (...args) {
           const value = await runPromise.apply(this, args);
-          if (value && typeof value.pushBatch === "function" && typeof value.close === "function") {
+          if (value && Predicate.isFunction(value.pushBatch) && Predicate.isFunction(value.close)) {
             lastSorter = value;
             const close = value.close.bind(value);
             value.close = async () => {
@@ -71,7 +81,7 @@
           return value;
         };
         try {
-          for (const [format, [parser, input]] of Object.entries(inputs)) {
+          for (const [format, parser, input] of inputs) {
             const before = closeCount;
             let first;
             for await (const row of seqops(parser.parseString(input)).sort()) {
@@ -93,9 +103,9 @@
         const right = seqops(new FastqParser().parseString("@a\nA\n+\n!\n@p/2\nG\n+\n!\n"));
         const pairs = [];
         for await (const pair of left.pairs(right, { onUnpaired: "keep" }).sort()) pairs.push([pair.id, pair.r1?.id ?? null, pair.r2?.id ?? null]);
-        window.smoke = { kind, rows, retained, cleanup, pairs };
+        window.smoke = { kind, rows, retained, cleanup, pairs, text: decode.decode(encoded), unavailable, pulled };
       } catch (error) {
-        window.smoke = { error: String(error), errorTag: error?._tag };
+        window.smoke = { error: String(error), initializationFailed: Schema.is(WasmInitializationError)(error) };
       }
     </script>
   </body>

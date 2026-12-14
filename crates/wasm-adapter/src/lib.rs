@@ -6,6 +6,9 @@
 
 #![allow(clippy::must_use_candidate, clippy::missing_errors_doc)]
 
+mod binding_error;
+
+use binding_error::binding_error;
 use genotype_engine as engine;
 use wasm_bindgen::prelude::*;
 
@@ -136,9 +139,14 @@ pub fn find_pattern_batch(
 pub fn transform_batch(
     sequences: &[u8],
     offsets: &[u32],
-    op: &str,
-) -> Result<TransformResult, JsError> {
-    let engine_op = match op {
+    #[wasm_bindgen(unchecked_param_type = "string")] op: &JsValue,
+) -> Result<TransformResult, JsValue> {
+    let op = op.as_string().ok_or_else(|| {
+        binding_error(engine::EngineError::InvalidArgument(
+            "transform op must be a string".into(),
+        ))
+    })?;
+    let engine_op = match op.as_str() {
         "Complement" => engine::TransformOp::Complement,
         "ComplementRna" => engine::TransformOp::ComplementRna,
         "Reverse" => engine::TransformOp::Reverse,
@@ -148,11 +156,15 @@ pub fn transform_batch(
         "ToDna" => engine::TransformOp::ToDna,
         "UpperCase" => engine::TransformOp::UpperCase,
         "LowerCase" => engine::TransformOp::LowerCase,
-        _ => return Err(JsError::new(&format!("unknown transform op: {op}"))),
+        _ => {
+            return Err(binding_error(engine::EngineError::InvalidArgument(
+                format!("unknown transform op: {op}"),
+            )))
+        }
     };
     engine::transform_batch(sequences, offsets, engine_op)
         .map(Into::into)
-        .map_err(engine_err)
+        .map_err(binding_error)
 }
 
 #[wasm_bindgen]
@@ -793,17 +805,24 @@ pub struct WasmFastqReader {
 #[wasm_bindgen]
 impl WasmFastqReader {
     #[wasm_bindgen(constructor)]
-    pub fn new(data: &[u8]) -> Result<WasmFastqReader, JsError> {
+    pub fn new(data: &[u8]) -> Result<WasmFastqReader, JsValue> {
         let inner =
-            engine::fastq::FastqReader::open_from_bytes(data.to_vec()).map_err(engine_err)?;
+            engine::fastq::FastqReader::open_from_bytes(data.to_vec()).map_err(binding_error)?;
         Ok(Self { inner })
     }
 
-    pub fn read_batch(&mut self, max_records: u32) -> Result<Option<WasmFastqBatch>, JsError> {
+    pub fn read_batch(
+        &mut self,
+        max_records: f64,
+        target_bytes: f64,
+    ) -> Result<Option<WasmFastqBatch>, JsValue> {
+        let (max_records, target_bytes) =
+            engine::fastq::checked_batch_limits(max_records, target_bytes)
+                .map_err(binding_error)?;
         self.inner
-            .read_batch(max_records)
+            .read_batch(max_records, target_bytes)
             .map(|opt| opt.map(Into::into))
-            .map_err(engine_err)
+            .map_err(binding_error)
     }
 }
 
@@ -878,40 +897,37 @@ impl WasmFastqWriter {
     pub fn write_batch(
         &mut self,
         name_data: &[u8],
-        name_offsets: Vec<u32>,
+        name_offsets: &[u32],
         description_data: &[u8],
-        description_offsets: Vec<u32>,
+        description_offsets: &[u32],
         sequence_data: &[u8],
-        sequence_offsets: Vec<u32>,
+        sequence_offsets: &[u32],
         quality_data: &[u8],
-        quality_offsets: Vec<u32>,
-        count: u32,
-    ) -> Result<(), JsError> {
-        let w = self
-            .inner
-            .as_mut()
-            .ok_or_else(|| JsError::new("writer already finished"))?;
-        let batch = engine::fastq::FastqBatch {
+        quality_offsets: &[u32],
+        count: f64,
+    ) -> Result<(), JsValue> {
+        let w = self.inner.as_mut().ok_or_else(closed_fastq_writer)?;
+        let count = engine::fastq::checked_batch_count(count).map_err(binding_error)?;
+        let batch = engine::fastq::FastqBatchRef {
             count,
-            name_data: name_data.to_vec(),
-            name_offsets,
-            description_data: description_data.to_vec(),
-            description_offsets,
-            sequence_data: sequence_data.to_vec(),
-            sequence_offsets,
-            quality_data: quality_data.to_vec(),
-            quality_offsets,
+            name: (name_data, name_offsets),
+            description: (description_data, description_offsets),
+            sequence: (sequence_data, sequence_offsets),
+            quality: (quality_data, quality_offsets),
         };
-        w.write_batch(&batch).map_err(engine_err)
+        w.write_batch_ref(&batch).map_err(binding_error)
     }
 
-    pub fn finish(&mut self) -> Result<Option<Vec<u8>>, JsError> {
-        let w = self
-            .inner
-            .take()
-            .ok_or_else(|| JsError::new("writer already finished"))?;
-        w.finish().map_err(engine_err)
+    pub fn finish(&mut self) -> Result<Option<Vec<u8>>, JsValue> {
+        let w = self.inner.take().ok_or_else(closed_fastq_writer)?;
+        w.finish().map_err(binding_error)
     }
+}
+
+fn closed_fastq_writer() -> JsValue {
+    binding_error(engine::EngineError::InvalidArgument(
+        "writer already finished".into(),
+    ))
 }
 
 #[wasm_bindgen]

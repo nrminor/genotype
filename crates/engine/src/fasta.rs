@@ -66,16 +66,16 @@ impl FastaReader {
     ///
     /// Returns `EngineError::Io` if the file cannot be opened or read.
     pub fn open_from_path(path: &str) -> Result<Self, EngineError> {
-        let mut file = File::open(path)
-            .map_err(|e| EngineError::Io(format!("failed to open '{path}': {e}")))?;
+        let mut file =
+            File::open(path).map_err(|e| EngineError::io(format!("failed to open '{path}'"), e))?;
 
         let mut magic = [0u8; 2];
         let n = file
             .read(&mut magic)
-            .map_err(|e| EngineError::Io(format!("failed to read from '{path}': {e}")))?;
+            .map_err(|e| EngineError::io(format!("failed to read from '{path}'"), e))?;
 
         file.seek(std::io::SeekFrom::Start(0))
-            .map_err(|e| EngineError::Io(format!("failed to seek in '{path}': {e}")))?;
+            .map_err(|e| EngineError::io(format!("failed to seek in '{path}'"), e))?;
 
         let is_gzip = n >= 2 && magic[0] == 0x1f && magic[1] == 0x8b;
 
@@ -194,7 +194,7 @@ impl FastaReader {
             FastaReaderInner::PlainBytes(r) => r.read_definition(buf),
             FastaReaderInner::GzipBytes(r) => r.read_definition(buf),
         };
-        result.map_err(|e| EngineError::Io(format!("FASTA definition read error: {e}")))
+        result.map_err(|e| EngineError::io("FASTA definition read error", e))
     }
 
     fn read_sequence(&mut self, buf: &mut Vec<u8>) -> Result<usize, EngineError> {
@@ -204,7 +204,7 @@ impl FastaReader {
             FastaReaderInner::PlainBytes(r) => r.read_sequence(buf),
             FastaReaderInner::GzipBytes(r) => r.read_sequence(buf),
         };
-        result.map_err(|e| EngineError::Io(format!("FASTA sequence read error: {e}")))
+        result.map_err(|e| EngineError::io("FASTA sequence read error", e))
     }
 }
 
@@ -233,7 +233,7 @@ impl FastaWriter {
     /// Returns `EngineError::Io` if the file cannot be created.
     pub fn open_to_path(path: &str, compress: bool, line_width: u32) -> Result<Self, EngineError> {
         let file = File::create(path)
-            .map_err(|e| EngineError::Io(format!("failed to create '{path}': {e}")))?;
+            .map_err(|e| EngineError::io(format!("failed to create '{path}'"), e))?;
         let buf = BufWriter::new(file);
 
         let inner = if compress {
@@ -272,7 +272,7 @@ impl FastaWriter {
     /// Returns `EngineError::Io` if writing fails.
     #[allow(clippy::cast_possible_truncation)]
     pub fn write_batch(&mut self, batch: &FastaBatch) -> Result<(), EngineError> {
-        let map_err = |e: std::io::Error| EngineError::Io(format!("FASTA write error: {e}"));
+        let map_err = |e: std::io::Error| EngineError::io("FASTA write error", e);
 
         for i in 0..batch.count as usize {
             let name_start = batch.name_offsets[i] as usize;
@@ -322,20 +322,19 @@ impl FastaWriter {
     pub fn finish(self) -> Result<Option<Vec<u8>>, EngineError> {
         match self.inner {
             WriterInner::PlainFile(mut w) => {
-                w.flush()
-                    .map_err(|e| EngineError::Io(format!("flush error: {e}")))?;
+                w.flush().map_err(|e| EngineError::io("flush error", e))?;
                 Ok(None)
             }
             WriterInner::GzipFile(w) => {
                 w.finish()
-                    .map_err(|e| EngineError::Io(format!("gzip finish error: {e}")))?;
+                    .map_err(|e| EngineError::io("gzip finish error", e))?;
                 Ok(None)
             }
             WriterInner::PlainBytes(v) => Ok(Some(v)),
             WriterInner::GzipBytes(w) => {
                 let bytes = w
                     .finish()
-                    .map_err(|e| EngineError::Io(format!("gzip finish error: {e}")))?;
+                    .map_err(|e| EngineError::io("gzip finish error", e))?;
                 Ok(Some(bytes))
             }
         }

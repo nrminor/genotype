@@ -12,13 +12,22 @@
  * free() before returning.
  */
 
-import { Effect, Layer, Schema } from "effect";
-import { BackendService, BackendUnavailableError } from "./common";
+import { Cause, Effect, Layer, Predicate, Schema, Stream } from "effect";
+import type * as Wasm from "@genotype-ts/engine-wasm";
+import {
+  BackendService,
+  BackendUnavailableError,
+  type BatchLimits,
+  type FastqWriteOptions,
+} from "./common";
+import { decodeEncodedBytesReply } from "../internal/backend-errors";
+import * as Transport from "../internal/backend-transport";
 import type {
   ClassifyResult,
   PairedReadMergeResult,
   PatternSearchResult,
   SequenceMetricsResult,
+  TransformOp,
   TransformResult,
 } from "./kernel-types";
 import type {
@@ -34,13 +43,107 @@ import type {
 
 export class WasmInitializationError extends Schema.TaggedError<WasmInitializationError>()(
   "WasmInitializationError",
-  { message: Schema.String, cause: Schema.optional(Schema.Defect()) }
+  { message: Schema.String, cause: Schema.optionalKey(Schema.Defect()) }
 ) {}
 
-type WasmModule = {
-  default: (options?: { module_or_path: Uint8Array }) => Promise<unknown> | unknown;
-  [key: string]: any;
-};
+type WasmModule = Wasm.WasmModule;
+const WasmOwner = Schema.Struct({ free: Schema.declare(Predicate.isFunction) });
+const isOwner = Schema.is(WasmOwner);
+const isOwnerOrEof = Schema.is(Schema.UndefinedOr(WasmOwner));
+
+function extractFastq(batch: Wasm.WasmFastqBatch): FastqBatch {
+  return {
+    count: batch.count,
+    nameData: batch.name_data,
+    nameOffsets: batch.name_offsets,
+    descriptionData: batch.description_data,
+    descriptionOffsets: batch.description_offsets,
+    sequenceData: batch.sequence_data,
+    sequenceOffsets: batch.sequence_offsets,
+    qualityData: batch.quality_data,
+    qualityOffsets: batch.quality_offsets,
+  };
+}
+
+const freeTransform = (result: Wasm.TransformResult) => Effect.sync(() => result.free());
+
+const transformBatch = Effect.fn("Wasm.transformBatch")(function* (
+  wasm: WasmModule,
+  sequences: Uint8Array,
+  offsets: Uint32Array,
+  op: TransformOp
+) {
+  yield* Transport.checkTransform(sequences, offsets);
+  const transform = () => wasm.transform_batch(sequences, offsets, op);
+  const acquire = Transport.callBinding("transformBatch", transform, isOwner);
+  const extract = (raw: Wasm.TransformResult) => Transport.transformReply(raw, () => raw, offsets);
+  return yield* Effect.acquireUseRelease(acquire, extract, freeTransform);
+});
+
+const freeReader = (reader: Wasm.WasmFastqReader) => Effect.sync(() => reader.free());
+const freeBatch = (batch: Wasm.WasmFastqBatch | undefined) => Effect.sync(() => batch?.free());
+
+function pullFastqBatches(reader: Wasm.WasmFastqReader, limits: BatchLimits) {
+  const read = () => reader.read_batch(limits.maxRecords, limits.targetBytes);
+  const acquire = Transport.callBinding("readBatch", read, isOwnerOrEof);
+  const extract = Effect.fnUntraced(function* (raw: Wasm.WasmFastqBatch | undefined) {
+    if (Predicate.isUndefined(raw)) return yield* Cause.done();
+    return yield* Transport.readerReply(raw, () => extractFastq(raw), limits);
+  });
+  return Stream.fromEffectRepeat(Effect.acquireUseRelease(acquire, extract, freeBatch));
+}
+
+const openFastqBatches = Effect.fnUntraced(function* (
+  wasm: WasmModule,
+  bytes: Uint8Array,
+  limits: BatchLimits
+) {
+  const method = "readFastqBatchesFromBytes";
+  const budget = yield* Transport.readLimits(method, limits);
+  yield* Transport.inputBytes(method, bytes);
+  const acquire = Transport.callBinding(method, () => new wasm.WasmFastqReader(bytes), isOwner);
+  const reader = yield* Effect.acquireRelease(acquire, freeReader);
+  return pullFastqBatches(reader, budget);
+});
+
+function sendFastqBatch(writer: Wasm.WasmFastqWriter, batch: FastqBatch) {
+  return writer.write_batch(
+    batch.nameData,
+    batch.nameOffsets,
+    batch.descriptionData,
+    batch.descriptionOffsets,
+    batch.sequenceData,
+    batch.sequenceOffsets,
+    batch.qualityData,
+    batch.qualityOffsets,
+    batch.count
+  );
+}
+
+const freeWriter = (writer: Wasm.WasmFastqWriter) => Effect.sync(() => writer.free());
+
+const encodeFastqBatches = Effect.fn("Wasm.encodeFastqBatches")(function* <E, R>(
+  wasm: WasmModule,
+  batches: Stream.Stream<FastqBatch, E, R>,
+  options: FastqWriteOptions
+) {
+  const method = "encodeFastqBatches";
+  const { compress } = yield* Transport.writeOptions(method, options);
+  const acquire = Transport.callBinding(method, () => new wasm.WasmFastqWriter(compress), isOwner);
+  const consume = Effect.fnUntraced(function* (writer: Wasm.WasmFastqWriter) {
+    yield* Transport.writeBatches(batches, (batch) => sendFastqBatch(writer, batch));
+    const reply = yield* Transport.callBinding("finish", () => writer.finish());
+    return yield* decodeEncodedBytesReply("finish", reply);
+  });
+  return yield* Effect.acquireUseRelease(acquire, consume, freeWriter);
+});
+
+function unavailable(method: string) {
+  return new BackendUnavailableError({
+    method,
+    message: `wasm backend does not support ${method}`,
+  });
+}
 
 function buildFromModule(wasm: WasmModule) {
   return BackendService.of({
@@ -87,20 +190,12 @@ function buildFromModule(wasm: WasmModule) {
             message: e instanceof Error ? e.message : String(e),
           }),
       }),
-    transformBatch: (sequences, offsets, op) =>
-      Effect.try({
-        try: () => {
-          const r = wasm.transform_batch(sequences, offsets, op as string);
-          const result: TransformResult = { data: r.data, offsets: r.offsets };
-          r.free();
-          return result;
-        },
-        catch: (e) =>
-          new BackendUnavailableError({
-            method: "transformBatch",
-            message: e instanceof Error ? e.message : String(e),
-          }),
-      }),
+    transformBatch: (sequences, offsets, op) => transformBatch(wasm, sequences, offsets, op),
+    readFastqBatches: () => Stream.fail(unavailable("readFastqBatches")),
+    readFastqBatchesFromBytes: (bytes, limits) =>
+      Stream.unwrap(openFastqBatches(wasm, bytes, limits)),
+    writeFastqBatches: () => Effect.fail(unavailable("writeFastqBatches")),
+    encodeFastqBatches: (batches, options) => encodeFastqBatches(wasm, batches, options),
     removeGapsBatch: (sequences, offsets, gapChars) =>
       Effect.try({
         try: () => {
@@ -407,21 +502,13 @@ function buildFromModule(wasm: WasmModule) {
           const reader = new wasm.WasmFastqReader(bytes);
           return {
             async readBatch(maxRecords: number) {
-              const batch = reader.read_batch(maxRecords);
+              const batch = reader.read_batch(maxRecords, Number.MAX_SAFE_INTEGER);
               if (batch === undefined) return null;
-              const result = {
-                count: batch.count,
-                nameData: batch.name_data,
-                nameOffsets: batch.name_offsets,
-                descriptionData: batch.description_data,
-                descriptionOffsets: batch.description_offsets,
-                sequenceData: batch.sequence_data,
-                sequenceOffsets: batch.sequence_offsets,
-                qualityData: batch.quality_data,
-                qualityOffsets: batch.quality_offsets,
-              };
-              batch.free();
-              return result;
+              try {
+                return extractFastq(batch);
+              } finally {
+                batch.free();
+              }
             },
             close() {
               reader.free();
@@ -478,21 +565,14 @@ function buildFromModule(wasm: WasmModule) {
           const writer = new wasm.WasmFastqWriter(compress);
           return {
             async writeBatch(batch: FastqBatch) {
-              writer.write_batch(
-                batch.nameData,
-                batch.nameOffsets,
-                batch.descriptionData,
-                batch.descriptionOffsets,
-                batch.sequenceData,
-                batch.sequenceOffsets,
-                batch.qualityData,
-                batch.qualityOffsets,
-                batch.count
-              );
+              sendFastqBatch(writer, batch);
             },
             async finish() {
-              const result = writer.finish();
-              return result ?? null;
+              try {
+                return writer.finish() ?? null;
+              } finally {
+                writer.free();
+              }
             },
           };
         },
@@ -542,7 +622,9 @@ function buildFromModule(wasm: WasmModule) {
             throw new Error(
               "the WASM sorter only supports memory sorting without external spill settings"
             );
-          let sorter = new wasm.WasmPairedSequenceSorter(options.order === "desc");
+          let sorter: Wasm.WasmPairedSequenceSorter | undefined = new wasm.WasmPairedSequenceSorter(
+            options.order === "desc"
+          );
           const open = () => {
             if (!sorter) throw new Error("paired sorter is closed");
             return sorter;
@@ -588,18 +670,8 @@ function buildFromModule(wasm: WasmModule) {
               if (b === undefined) return null;
               const a = b.take_r1(),
                 c = b.take_r2();
-              const mate = (m: any): FastqBatch => ({
-                count: m.count,
-                nameData: m.name_data,
-                nameOffsets: m.name_offsets,
-                descriptionData: m.description_data,
-                descriptionOffsets: m.description_offsets,
-                sequenceData: m.sequence_data,
-                sequenceOffsets: m.sequence_offsets,
-                qualityData: m.quality_data,
-                qualityOffsets: m.quality_offsets,
-              });
               try {
+                if (!a || !c) throw new Error("Missing packed FASTQ mate");
                 return {
                   pairIdData: b.pair_id_data,
                   pairIdOffsets: b.pair_id_offsets,
@@ -609,12 +681,12 @@ function buildFromModule(wasm: WasmModule) {
                   r2DescriptionPresent: b.r2_description_present,
                   r1Encoding: b.r1_encoding,
                   r2Encoding: b.r2_encoding,
-                  r1: mate(a),
-                  r2: mate(c),
+                  r1: extractFastq(a),
+                  r2: extractFastq(c),
                 };
               } finally {
-                a.free();
-                c.free();
+                a?.free();
+                c?.free();
                 b.free();
               }
             },
@@ -648,7 +720,7 @@ function buildFromModule(wasm: WasmModule) {
               "the WASM sorter only supports memory sorting without external spill settings"
             );
           }
-          let sorter = new wasm.WasmFastqSequenceSorter(
+          let sorter: Wasm.WasmFastqSequenceSorter | undefined = new wasm.WasmFastqSequenceSorter(
             options.format === "fasta",
             options.order === "desc",
             options.dedup,
@@ -680,17 +752,7 @@ function buildFromModule(wasm: WasmModule) {
               const batch = open().read_batch(maxRecords);
               if (batch === undefined) return null;
               try {
-                return {
-                  count: batch.count,
-                  nameData: batch.name_data,
-                  nameOffsets: batch.name_offsets,
-                  descriptionData: batch.description_data,
-                  descriptionOffsets: batch.description_offsets,
-                  sequenceData: batch.sequence_data,
-                  sequenceOffsets: batch.sequence_offsets,
-                  qualityData: batch.quality_data,
-                  qualityOffsets: batch.quality_offsets,
-                };
+                return extractFastq(batch);
               } finally {
                 batch.free();
               }
@@ -719,14 +781,14 @@ export const makeWasmLayer = (
     Effect.gen(function* () {
       const mod = yield* Effect.tryPromise({
         try: async () => {
-          const m = (await import("@genotype-ts/engine-wasm")) as WasmModule;
+          const m = await import("@genotype-ts/engine-wasm");
           if (readBytes) await m.default({ module_or_path: await readBytes() });
           else await m.default();
           return m;
         },
         catch: (cause) =>
           new WasmInitializationError({
-            message: cause instanceof Error ? cause.message : String(cause),
+            message: "Failed to initialize WASM backend",
             cause,
           }),
       });

@@ -1,32 +1,64 @@
-import { Effect, Layer, ManagedRuntime, Schema, SchemaIssue } from "effect";
-import { expect, test, vi } from "vitest";
+import { Effect, Latch, Layer, ManagedRuntime, Schema, SchemaIssue, Stream } from "effect";
+import { beforeEach, expect, test, vi } from "vitest";
 import type { FastqBatch } from "@genotype-ts/core/backend/types";
-import { BackendService } from "@genotype-ts/core/backend/common";
+import { BackendService, type BatchLimits } from "@genotype-ts/core/backend/common";
 import { FastqParser } from "@genotype-ts/core/formats/fastq/parser";
+import { BackendBoundaryError } from "../../../src/internal/backend-errors";
 
-const state = vi.hoisted<{ batches: FastqBatch[]; acquisitions: number; bytes: Uint8Array[] }>(
-  () => ({ batches: [], acquisitions: 0, bytes: [] })
-);
-vi.mock("@genotype-ts/core/backend/service", async (importOriginal) => {
-  const original = await importOriginal<typeof import("@genotype-ts/core/backend/service")>();
+const state = vi.hoisted<{
+  batches: FastqBatch[];
+  acquisitions: BatchLimits[];
+  bytes: Uint8Array[];
+  paths: string[];
+  failure?: BackendBoundaryError;
+  close: () => Promise<void>;
+}>(() => ({
+  batches: [],
+  acquisitions: [],
+  bytes: [],
+  paths: [],
+  close: async () => {},
+}));
+
+function readBatches(limits: BatchLimits, captureInput: () => void) {
+  const open = Effect.sync(() => {
+    state.acquisitions.push(limits);
+    captureInput();
+    const batches = Stream.fromIterable(state.batches);
+    return state.failure ? Stream.concat(batches, Stream.fail(state.failure)) : batches;
+  });
+  return Stream.unwrap(Effect.acquireRelease(open, () => Effect.promise(state.close)));
+}
+
+vi.mock("@genotype-ts/core/backend/service", () => {
   const layer = Layer.effect(
     BackendService,
     Effect.map(BackendService, (service) =>
       BackendService.of({
         ...service,
-        createFastqReaderFromBytes: (bytes) => {
-          state.acquisitions++;
-          state.bytes.push(bytes);
-          return Effect.succeed({
-            readBatch: async () => state.batches.shift() ?? null,
-            close: () => {},
-          });
-        },
+        readFastqBatches: (path, limits) => readBatches(limits, () => state.paths.push(path)),
+        readFastqBatchesFromBytes: (bytes, limits) =>
+          readBatches(limits, () => state.bytes.push(bytes)),
       })
     )
   ).pipe(Layer.provide(BackendService.NullLayer));
-  return { ...original, backendRuntime: ManagedRuntime.make(layer) };
+  return { backendRuntime: ManagedRuntime.make(layer) };
 });
+
+beforeEach(() => {
+  state.batches = [];
+  state.acquisitions = [];
+  state.bytes = [];
+  state.paths = [];
+  delete state.failure;
+  state.close = async () => {};
+});
+
+async function consume(records: AsyncIterable<unknown>): Promise<void> {
+  for await (const _record of records) {
+    // Drive the ordinary iterator to completion.
+  }
+}
 
 function row(name: Uint8Array, quality: number): FastqBatch {
   return {
@@ -41,25 +73,12 @@ function row(name: Uint8Array, quality: number): FastqBatch {
     qualityOffsets: new Uint32Array([0, 1]),
   };
 }
-function empty(): FastqBatch {
-  return {
-    count: 0,
-    nameData: new Uint8Array(),
-    nameOffsets: new Uint32Array([0]),
-    descriptionData: new Uint8Array(),
-    descriptionOffsets: new Uint32Array([0]),
-    sequenceData: new Uint8Array(),
-    sequenceOffsets: new Uint32Array([0]),
-    qualityData: new Uint8Array(),
-    qualityOffsets: new Uint32Array([0]),
-  };
-}
 
 test.each([
   { name: new Uint8Array([98]), quality: 32, path: ["records", 1, "quality", 0] },
   { name: new Uint8Array([255]), quality: 33, path: ["records", 1, "id"] },
-])("reader reports absolute row after empty batches: $path", async ({ name, quality, path }) => {
-  state.batches = [empty(), row(new Uint8Array([97]), 33), empty(), row(name, quality)];
+])("reader reports absolute record content issue: $path", async ({ name, quality, path }) => {
+  state.batches = [row(new Uint8Array([97]), 33), row(name, quality)];
   const observed = [];
   let failure: unknown;
   try {
@@ -72,37 +91,69 @@ test.each([
   expect(SchemaIssue.makeFormatterStandardSchemaV1()(failure.issue).issues[0]?.path).toEqual(path);
 });
 
-test("reader reports absolute layout mismatch after an empty batch", async () => {
-  const mismatch = row(new Uint8Array([98]), 33);
-  mismatch.qualityData = new Uint8Array();
-  mismatch.qualityOffsets = new Uint32Array([0, 0]);
-  state.batches = [row(new Uint8Array([97]), 33), empty(), mismatch];
-  let failure: unknown;
+test("reader propagates a transport error unchanged and awaits release before rejecting", async () => {
+  const failure = new BackendBoundaryError({
+    method: "readFastqBatch",
+    reason: "InvalidReply",
+    cause: new Error("invalid packed offsets"),
+  });
+  state.failure = failure;
+  const closing = Latch.makeUnsafe();
+  const release = Latch.makeUnsafe();
+  state.close = () => {
+    closing.openUnsafe();
+    return Effect.runPromise(release.await);
+  };
+
+  let settled = false;
+  const pending = consume(new FastqParser().parseString("ignored")).finally(() => {
+    settled = true;
+  });
+  await Effect.runPromise(closing.await);
   try {
-    for await (const _record of new FastqParser().parseString("ignored")) {
-      /* consume */
-    }
-  } catch (error) {
-    failure = error;
+    expect(settled).toBe(false);
+  } finally {
+    release.openUnsafe();
   }
-  if (!Schema.isSchemaError(failure)) throw new Error(`Expected SchemaError, got ${failure}`);
-  expect(SchemaIssue.makeFormatterStandardSchemaV1()(failure.issue).issues[0]?.path).toEqual([
-    "records",
-    1,
-    "quality",
-  ]);
+  await expect(pending).rejects.toBe(failure);
+});
+
+test("ordinary path iterator return waits for its reader and uses format limits", async () => {
+  state.batches = [row(new Uint8Array([97]), 104)];
+  const closing = Latch.makeUnsafe();
+  const release = Latch.makeUnsafe();
+  state.close = () => {
+    closing.openUnsafe();
+    return Effect.runPromise(release.await);
+  };
+
+  const iterator = new FastqParser().parseFile("reads.fastq")[Symbol.asyncIterator]();
+  const first = await iterator.next();
+  expect(first).toMatchObject({ done: false, value: { id: "a", qualityEncoding: "phred64" } });
+  expect(state.paths).toEqual(["reads.fastq"]);
+  expect(state.acquisitions).toEqual([{ maxRecords: 4096, targetBytes: 8 * 1024 * 1024 }]);
+
+  let settled = false;
+  const returned = iterator.return?.().finally(() => {
+    settled = true;
+  });
+  expect(returned).toBeDefined();
+  await Effect.runPromise(closing.await);
+  try {
+    expect(settled).toBe(false);
+  } finally {
+    release.openUnsafe();
+  }
+  await expect(returned).resolves.toMatchObject({ done: true });
 });
 
 test.each([
   { input: "@bad\ud800\nA\n+\n!\n", index: 4 },
   { input: "@good bad\udc00\nA\n+\n!\n", index: 9 },
 ])("lone surrogate is rejected before acquiring a reader", async ({ input, index }) => {
-  state.acquisitions = 0;
   let failure: unknown;
   try {
-    for await (const _record of new FastqParser().parseString(input)) {
-      /* consume */
-    }
+    await consume(new FastqParser().parseString(input));
   } catch (error) {
     failure = error;
   }
@@ -111,17 +162,27 @@ test.each([
     "input",
     index,
   ]);
-  expect(state.acquisitions).toBe(0);
+  expect(state.acquisitions).toEqual([]);
 });
 
 test("valid surrogate pair reaches acquisition without replacement", async () => {
-  state.acquisitions = 0;
-  state.bytes = [];
-  state.batches = [];
   const input = "@read😀 description😀\nA\n+\n!\n";
-  for await (const _record of new FastqParser().parseString(input)) {
-    /* consume */
-  }
-  expect(state.acquisitions).toBe(1);
+  await consume(new FastqParser().parseString(input));
+  expect(state.acquisitions).toHaveLength(1);
   expect(state.bytes.map((bytes) => new TextDecoder().decode(bytes))).toEqual([input]);
+});
+
+test("a readable stream uses the byte reader and releases the input lock", async () => {
+  const stream = new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(new Uint8Array([12]));
+      controller.enqueue(new Uint8Array([34]));
+      controller.close();
+    },
+  });
+
+  await consume(new FastqParser().parse(stream));
+
+  expect(state.bytes).toEqual([new Uint8Array([12, 34])]);
+  expect(stream.locked).toBe(false);
 });

@@ -24,12 +24,15 @@ try {
     await page.goto(url);
     await page.waitForFunction(() => window.smoke !== undefined);
     const result = await page.evaluate(() => window.smoke);
+    assert.equal(result.error, undefined);
+    assert.equal(result.text, "@test\nA\n+\n!\n");
+    assert.equal(result.unavailable, true);
+    assert.equal(result.pulled, false);
     assert.deepEqual(result.pairs, [
       ["a", null, "a"],
       ["p", "p/1", "p/2"],
       ["z", "z", null],
     ]);
-    assert.equal(result.error, undefined);
     assert.equal(result.kind, "wasm");
     for (const format of ["fasta", "fastq"]) {
       const quality = format === "fastq";
@@ -60,8 +63,10 @@ try {
     await page.route("**/*.wasm", (route) => route.fulfill({ status: 404 }));
     await page.reload();
     await page.waitForFunction(() => window.smoke !== undefined);
-    assert.equal(await page.evaluate(() => window.smoke.errorTag), "WasmInitializationError");
-    console.log("Installed browser consumer passed FASTA/FASTQ WASM sort, retention, and cleanup");
+    assert.equal(await page.evaluate(() => window.smoke.initializationFailed), true);
+    console.log(
+      "Installed browser consumer passed WASM FASTQ transport, sort, retention, and cleanup"
+    );
   } finally {
     await browser.close();
   }

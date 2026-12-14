@@ -11,111 +11,18 @@
  * paired-read workflows can operate on the same typed record shape.
  */
 
-import { Effect, Match, Option, Predicate, Schema, SchemaIssue, Stream } from "effect";
+import { Schema, SchemaIssue, Stream } from "effect";
 import { createFastqRecord } from "@genotype-ts/core/constructors";
-import { FileError, ParseError } from "@genotype-ts/core/errors";
-import type { FastqReaderHandle } from "@genotype-ts/core/backend/types";
-import { BackendService, backendRuntime } from "@genotype-ts/core/backend/service";
-import { detectEncoding } from "@genotype-ts/core/operations/core/quality";
-import type { FastqSequence, QualityEncoding } from "@genotype-ts/core/types";
+import { backendRuntime } from "@genotype-ts/core/backend/service";
+import type { FastqSequence } from "@genotype-ts/core/types";
 import { AbstractParser } from "@genotype-ts/core/formats/abstract-parser";
 import type { FastqParserOptions } from "./types";
-import {
-  admitFastqBatch,
-  checkFastqBatch,
-  firstQualitySample,
-  type CheckedFastqBatch,
-} from "../../internal/fastq-batch";
 import { QualityEncodingSchema } from "../../internal/fastq-record";
-
-const DEFAULT_BATCH_SIZE = 4096;
+import { fastqRecordsFromBytes, fastqRecordsFromFile } from "../../internal/fastq-reading";
 
 const validateEncoding = Schema.decodeUnknownSync(
   Schema.Union([QualityEncodingSchema, Schema.Literal("auto")])
 );
-
-const resolveEncoding = Match.fn(
-  (encoding: QualityEncoding | "auto", _checked: CheckedFastqBatch) => encoding
-).pipe(
-  Match.when("auto", (_selected, _encoding, checked): QualityEncoding => {
-    try {
-      return detectEncoding(firstQualitySample(checked));
-    } catch {
-      return "phred33";
-    }
-  }),
-  Match.orElse((encoding) => encoding)
-);
-
-function fastqRecords(
-  acquire: Effect.Effect<FastqReaderHandle, FileError | ParseError, BackendService>,
-  encodingOption: QualityEncoding | "auto"
-): Stream.Stream<FastqSequence, FileError | ParseError | Schema.SchemaError, BackendService> {
-  return Stream.unwrap(
-    Effect.gen(function* () {
-      const reader = yield* Effect.acquireRelease(acquire, (r) => Effect.sync(() => r.close()));
-
-      let detectedEncoding: QualityEncoding | undefined;
-
-      return Stream.paginate(0 as number, (recordIndex) =>
-        Effect.tryPromise({
-          try: async () => {
-            const batch = await reader.readBatch(DEFAULT_BATCH_SIZE);
-            if (batch === null) {
-              return [[], Option.none<number>()] as const;
-            }
-
-            const checked = checkFastqBatch(batch, recordIndex);
-            if (checked.count === 0) return [[], Option.some(recordIndex)] as const;
-
-            // Detect encoding from the first batch's quality data if set to auto
-            if (Predicate.isUndefined(detectedEncoding)) {
-              detectedEncoding = resolveEncoding(encodingOption, checked);
-            }
-
-            const records = admitFastqBatch(checked, detectedEncoding, recordIndex);
-            return [records, Option.some(recordIndex + records.length)] as const;
-          },
-          catch: (error) => {
-            if (Schema.isSchemaError(error)) return error;
-            const message = Predicate.isError(error) ? error.message : String(error);
-            return new ParseError(`Failed to read FASTQ batch: ${message}`, "FASTQ");
-          },
-        })
-      );
-    })
-  );
-}
-
-function acquireFastqReaderFromPath(
-  filePath: string
-): Effect.Effect<FastqReaderHandle, FileError | ParseError, BackendService> {
-  return BackendService.use((b) => b.createFastqReaderFromPath(filePath)).pipe(
-    Effect.catchTags({
-      BackendUnavailableError: (e) =>
-        Effect.fail(
-          new ParseError(`FASTQ parsing requires a native or wasm backend: ${e.message}`, "FASTQ")
-        ),
-      BackendIOError: (e) => Effect.fail(new FileError(e.message, filePath, "read")),
-      BackendValidationError: (e) => Effect.fail(new ParseError(e.message, "FASTQ")),
-    })
-  );
-}
-
-function acquireFastqReaderFromBytes(
-  bytes: Uint8Array
-): Effect.Effect<FastqReaderHandle, ParseError, BackendService> {
-  return BackendService.use((b) => b.createFastqReaderFromBytes(bytes)).pipe(
-    Effect.catchTags({
-      BackendUnavailableError: (e) =>
-        Effect.fail(
-          new ParseError(`FASTQ parsing requires a native or wasm backend: ${e.message}`, "FASTQ")
-        ),
-      BackendIOError: (e) => Effect.fail(new ParseError(e.message, "FASTQ")),
-      BackendValidationError: (e) => Effect.fail(new ParseError(e.message, "FASTQ")),
-    })
-  );
-}
 
 /**
  * Parser for FASTQ sequence files.
@@ -151,7 +58,7 @@ export class FastqParser extends AbstractParser<FastqSequence, FastqParserOption
   async *parseFile(filePath: string): AsyncIterable<FastqSequence> {
     const encoding = validateEncoding(this.options.qualityEncoding ?? "auto");
     yield* await backendRuntime.runPromise(
-      Stream.toAsyncIterableEffect(fastqRecords(acquireFastqReaderFromPath(filePath), encoding))
+      Stream.toAsyncIterableEffect(fastqRecordsFromFile(filePath, encoding))
     );
   }
 
@@ -169,10 +76,11 @@ export class FastqParser extends AbstractParser<FastqSequence, FastqParserOption
     }
     const bytes = new TextEncoder().encode(data);
     yield* await backendRuntime.runPromise(
-      Stream.toAsyncIterableEffect(fastqRecords(acquireFastqReaderFromBytes(bytes), encoding))
+      Stream.toAsyncIterableEffect(fastqRecordsFromBytes(bytes, encoding))
     );
   }
 
+  /** Collects the entire byte stream before decoding. Use parseFile for bounded file reads. */
   async *parse(stream: ReadableStream<Uint8Array>): AsyncIterable<FastqSequence> {
     const encoding = validateEncoding(this.options.qualityEncoding ?? "auto");
     const chunks: Uint8Array[] = [];
@@ -196,7 +104,7 @@ export class FastqParser extends AbstractParser<FastqSequence, FastqParserOption
     }
 
     yield* await backendRuntime.runPromise(
-      Stream.toAsyncIterableEffect(fastqRecords(acquireFastqReaderFromBytes(combined), encoding))
+      Stream.toAsyncIterableEffect(fastqRecordsFromBytes(combined, encoding))
     );
   }
 

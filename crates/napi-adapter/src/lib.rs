@@ -8,6 +8,7 @@
 #![allow(clippy::must_use_candidate, clippy::missing_errors_doc)]
 
 mod alignment;
+mod binding_error;
 mod fasta;
 mod fastq;
 mod pair_sort;
@@ -303,13 +304,20 @@ pub fn find_pattern_batch(
 #[napi]
 #[allow(clippy::needless_pass_by_value)]
 pub fn transform_batch(
+    env: Env,
     sequences: &[u8],
     offsets: &[u32],
-    op: TransformOp,
+    #[napi(ts_arg_type = "TransformOp")] op: Unknown<'_>,
 ) -> napi::Result<TransformResult> {
+    let transform_error =
+        |message| binding_error::binding_error(env, engine::EngineError::InvalidArgument(message));
+    if op.get_type()? != ValueType::String {
+        return Err(transform_error("transform op must be a string".to_owned()));
+    }
+    let op = TransformOp::from_unknown(op).map_err(|error| transform_error(error.reason))?;
     engine::transform_batch(sequences, offsets, op.into())
         .map(Into::into)
-        .map_err(engine_err)
+        .map_err(|error| binding_error::binding_error(env, error))
 }
 
 #[napi]

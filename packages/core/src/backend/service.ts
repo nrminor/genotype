@@ -28,11 +28,11 @@ import type { WasmInitializationError } from "./wasm";
 import { RuntimeEnvLayer } from "@genotype-ts/core/io/layers";
 
 export {
+  BackendError,
   BackendService,
   BackendUnavailableError,
   BackendIOError,
   BackendValidationError,
-  type BackendError,
 } from "./common";
 
 export const backendLayer: Layer.Layer<

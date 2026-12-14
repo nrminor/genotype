@@ -1,45 +1,18 @@
-import { Match, Predicate } from "effect";
+import { identity, Result } from "effect";
 import { createFastaRecord } from "@genotype-ts/core/constructors";
 import type { FastqBatch } from "@genotype-ts/core/backend/types";
-import { GenotypeString, genotypeStringInternal } from "../../internal/genotype-string";
+import type { FastaSequence, FastqSequence, QualityEncoding } from "@genotype-ts/core/types";
+import { GenotypeString } from "../../internal/genotype-string";
 import {
   checkFastqBatch,
   checkFastqLayout,
   materializeFastqBatch,
 } from "../../internal/fastq-batch";
-import type { FastaSequence, FastqSequence, QualityEncoding } from "@genotype-ts/core/types";
+import { FastqPacking } from "../../internal/fastq-packing";
 
-const utf8Encoder = new TextEncoder();
+export { packFastqBatch } from "../../internal/fastq-packing";
+
 const utf8Decoder = new TextDecoder("utf-8");
-
-type FastqFields = readonly [Uint8Array, Uint8Array, Uint8Array, Uint8Array];
-
-const emptyField = new Uint8Array(0);
-const offsetsPerRecord = 4 * Uint32Array.BYTES_PER_ELEMENT;
-
-const qualityBytes = Match.type<FastaSequence | FastqSequence>().pipe(
-  Match.discriminatorsExhaustive("format")({
-    fasta: () => emptyField,
-    fastq: (record) => genotypeStringInternal.mutableBytes(record.quality),
-  })
-);
-
-function encodeFields(record: FastaSequence | FastqSequence): FastqFields {
-  const description = Predicate.isUndefined(record.description)
-    ? emptyField
-    : utf8Encoder.encode(record.description);
-  return [
-    utf8Encoder.encode(record.id),
-    description,
-    // Borrow read-only here; packFields copies into independently owned columns.
-    genotypeStringInternal.mutableBytes(record.sequence),
-    qualityBytes(record),
-  ];
-}
-
-export function packFastqBatch(sequences: readonly FastqSequence[]): FastqBatch {
-  return packFields(sequences.map(encodeFields));
-}
 
 /** @internal Packs whole records, counting UTF-8 bytes and every offset. */
 export async function* packFastqBatches(
@@ -47,66 +20,12 @@ export async function* packFastqBatches(
   targetBytes: number,
   targetRecords: number
 ): AsyncGenerator<FastqBatch> {
-  let rows: FastqFields[] = [];
-  let bytes = offsetsPerRecord;
+  const packing = new FastqPacking({ targetBytes, maxRecords: targetRecords });
   for await (const record of sequences) {
-    const fields = encodeFields(record);
-    const rowBytes = fields.reduce((sum, field) => sum + field.length, offsetsPerRecord);
-    if (rows.length > 0 && bytes + rowBytes > targetBytes) {
-      yield packFields(rows);
-      rows = [];
-      bytes = offsetsPerRecord;
-    }
-    rows.push(fields);
-    bytes += rowBytes;
-    if (rows.length === targetRecords || bytes >= targetBytes) {
-      yield packFields(rows);
-      rows = [];
-      bytes = offsetsPerRecord;
-    }
+    const batches = Result.getOrThrowWith(packing.push(record), identity);
+    for (const batch of batches) yield batch;
   }
-  if (rows.length > 0) yield packFields(rows);
-}
-
-function packFields(rows: readonly FastqFields[]): FastqBatch {
-  if (rows.length >= 0xffffffff) {
-    throw new RangeError("FASTQ batch record count exceeds u32 offsets");
-  }
-
-  const name = packColumn(rows, 0);
-  const description = packColumn(rows, 1);
-  const sequence = packColumn(rows, 2);
-  const quality = packColumn(rows, 3);
-  return {
-    count: rows.length,
-    nameData: name.data,
-    nameOffsets: name.offsets,
-    descriptionData: description.data,
-    descriptionOffsets: description.offsets,
-    sequenceData: sequence.data,
-    sequenceOffsets: sequence.offsets,
-    qualityData: quality.data,
-    qualityOffsets: quality.offsets,
-  };
-}
-
-function packColumn(rows: readonly FastqFields[], column: 0 | 1 | 2 | 3) {
-  const offsets = new Uint32Array(rows.length + 1);
-  let length = 0;
-  for (const [index, row] of rows.entries()) {
-    length += row[column].length;
-    if (length > 0xffffffff) throw new RangeError("FASTQ batch field exceeds u32 offsets");
-    offsets[index + 1] = length;
-  }
-
-  const data = new Uint8Array(length);
-  let offset = 0;
-  for (const row of rows) {
-    const bytes = row[column];
-    data.set(bytes, offset);
-    offset += bytes.length;
-  }
-  return { data, offsets };
+  yield* Result.getOrThrowWith(packing.finish(), identity);
 }
 
 /** Checks transport layout and returns owned operation output; this is not input admission. */

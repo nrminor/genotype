@@ -6,7 +6,13 @@
  * (node-native.ts, wasm.ts) that both need to reference BackendService.
  */
 
-import { Context, Effect, Layer, Schema } from "effect";
+import { Context, Effect, Layer, Schema, Stream } from "effect";
+import {
+  type BackendError,
+  BackendIOError,
+  BackendUnavailableError,
+  BackendValidationError,
+} from "../internal/backend-errors";
 import type {
   ClassifyResult,
   PatternSearchResult,
@@ -22,6 +28,7 @@ import type {
   AlignmentReaderHandle,
   FastaReaderHandle,
   FastaWriterHandle,
+  FastqBatch,
   FastqSequenceSortOptions,
   FastqSequenceSorterHandle,
   PairSortOptions,
@@ -32,14 +39,12 @@ import type {
   GrepBatchOptions,
 } from "./types";
 
-/** Backend method does not exist on this backend (null backend, or method not implemented). */
-export class BackendUnavailableError extends Schema.TaggedError<BackendUnavailableError>()(
-  "BackendUnavailableError",
-  {
-    method: Schema.String,
-    message: Schema.String,
-  }
-) {}
+export {
+  BackendError,
+  BackendIOError,
+  BackendUnavailableError,
+  BackendValidationError,
+} from "../internal/backend-errors";
 
 export class NativeAddonNotFoundError extends Schema.TaggedError<NativeAddonNotFoundError>()(
   "NativeAddonNotFoundError",
@@ -51,23 +56,28 @@ export class NativeAddonLoadError extends Schema.TaggedError<NativeAddonLoadErro
   { message: Schema.String, cause: Schema.Defect() }
 ) {}
 
-/** Backend operation was attempted but failed due to I/O (file not found, permission denied, etc). */
-export class BackendIOError extends Schema.TaggedError<BackendIOError>()("BackendIOError", {
-  method: Schema.String,
-  message: Schema.String,
-}) {}
+const LegacyBackendError = Schema.Union([
+  BackendUnavailableError,
+  BackendIOError,
+  BackendValidationError,
+]);
+type LegacyBackendError = typeof LegacyBackendError.Type;
 
-/** Backend operation was attempted but the data failed validation (corrupt, malformed, etc). */
-export class BackendValidationError extends Schema.TaggedError<BackendValidationError>()(
-  "BackendValidationError",
-  {
-    method: Schema.String,
-    message: Schema.String,
-  }
-) {}
+const RecordLimit = Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 0xffff_fffe }));
+const ByteTarget = Schema.Int.check(
+  Schema.isBetween({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER })
+);
 
-/** Union of all backend error types. */
-export type BackendError = BackendUnavailableError | BackendIOError | BackendValidationError;
+export const BatchLimits = Schema.Struct({
+  maxRecords: RecordLimit,
+  targetBytes: ByteTarget,
+});
+export type BatchLimits = typeof BatchLimits.Type;
+
+export const FastqWriteOptions = Schema.Struct({
+  compress: Schema.Boolean,
+});
+export type FastqWriteOptions = typeof FastqWriteOptions.Type;
 
 /** The full service interface for genotype compute backends. */
 export class BackendService extends Context.Service<
@@ -80,14 +90,14 @@ export class BackendService extends Context.Service<
       offsets: Uint32Array,
       pattern: Uint8Array,
       options: GrepBatchOptions
-    ): Effect.Effect<Uint8Array, BackendError>;
+    ): Effect.Effect<Uint8Array, LegacyBackendError>;
 
     findPatternBatch(
       sequences: Uint8Array,
       offsets: Uint32Array,
       pattern: Uint8Array,
       options: FindPatternBatchOptions
-    ): Effect.Effect<PatternSearchResult, BackendError>;
+    ): Effect.Effect<PatternSearchResult, LegacyBackendError>;
 
     transformBatch(
       sequences: Uint8Array,
@@ -99,37 +109,37 @@ export class BackendService extends Context.Service<
       sequences: Uint8Array,
       offsets: Uint32Array,
       gapChars: string
-    ): Effect.Effect<TransformResult, BackendError>;
+    ): Effect.Effect<TransformResult, LegacyBackendError>;
 
     replaceAmbiguousBatch(
       sequences: Uint8Array,
       offsets: Uint32Array,
       replacement: string
-    ): Effect.Effect<TransformResult, BackendError>;
+    ): Effect.Effect<TransformResult, LegacyBackendError>;
 
     replaceInvalidBatch(
       sequences: Uint8Array,
       offsets: Uint32Array,
       mode: ValidationMode,
       replacement: string
-    ): Effect.Effect<TransformResult, BackendError>;
+    ): Effect.Effect<TransformResult, LegacyBackendError>;
 
     classifyBatch(
       sequences: Uint8Array,
       offsets: Uint32Array
-    ): Effect.Effect<ClassifyResult, BackendError>;
+    ): Effect.Effect<ClassifyResult, LegacyBackendError>;
 
     checkValidBatch(
       sequences: Uint8Array,
       offsets: Uint32Array,
       mode: ValidationMode
-    ): Effect.Effect<Uint8Array, BackendError>;
+    ): Effect.Effect<Uint8Array, LegacyBackendError>;
 
     qualityAvgBatch(
       quality: Uint8Array,
       offsets: Uint32Array,
       asciiOffset: number
-    ): Effect.Effect<Float64Array, BackendError>;
+    ): Effect.Effect<Float64Array, LegacyBackendError>;
 
     qualityTrimBatch(
       quality: Uint8Array,
@@ -139,14 +149,14 @@ export class BackendService extends Context.Service<
       windowSize: number,
       trimStart: boolean,
       trimEnd: boolean
-    ): Effect.Effect<Uint32Array, BackendError>;
+    ): Effect.Effect<Uint32Array, LegacyBackendError>;
 
     qualityBinBatch(
       quality: Uint8Array,
       offsets: Uint32Array,
       boundaries: Uint8Array,
       representatives: Uint8Array
-    ): Effect.Effect<TransformResult, BackendError>;
+    ): Effect.Effect<TransformResult, LegacyBackendError>;
 
     sequenceMetricsBatch(
       sequences: Uint8Array,
@@ -155,7 +165,7 @@ export class BackendService extends Context.Service<
       qualOffsets: Uint32Array,
       metricFlags: number,
       asciiOffset: number
-    ): Effect.Effect<SequenceMetricsResult, BackendError>;
+    ): Effect.Effect<SequenceMetricsResult, LegacyBackendError>;
 
     translateBatch(
       sequences: Uint8Array,
@@ -164,13 +174,13 @@ export class BackendService extends Context.Service<
       startMask: Uint8Array,
       alternativeStartMask: Uint8Array,
       options: TranslateBatchOptions
-    ): Effect.Effect<TransformResult, BackendError>;
+    ): Effect.Effect<TransformResult, LegacyBackendError>;
 
     hashBatch(
       sequences: Uint8Array,
       offsets: Uint32Array,
       caseInsensitive: boolean
-    ): Effect.Effect<Uint8Array, BackendError>;
+    ): Effect.Effect<Uint8Array, LegacyBackendError>;
 
     mergePairedReadsBatch(
       pairIds: Uint8Array,
@@ -184,40 +194,64 @@ export class BackendService extends Context.Service<
       r2Quality: Uint8Array,
       r2QualityOffsets: Uint32Array,
       options: PairedReadMergeOptions
-    ): Effect.Effect<PairedReadMergeResult, BackendError>;
+    ): Effect.Effect<PairedReadMergeResult, LegacyBackendError>;
 
-    createAlignmentReaderFromPath(path: string): Effect.Effect<AlignmentReaderHandle, BackendError>;
+    readFastqBatches(path: string, limits: BatchLimits): Stream.Stream<FastqBatch, BackendError>;
+
+    readFastqBatchesFromBytes(
+      bytes: Uint8Array,
+      limits: BatchLimits
+    ): Stream.Stream<FastqBatch, BackendError>;
+
+    writeFastqBatches<E, R>(
+      batches: Stream.Stream<FastqBatch, E, R>,
+      path: string,
+      options: FastqWriteOptions
+    ): Effect.Effect<void, E | BackendError, R>;
+
+    encodeFastqBatches<E, R>(
+      batches: Stream.Stream<FastqBatch, E, R>,
+      options: FastqWriteOptions
+    ): Effect.Effect<Uint8Array, E | BackendError, R>;
+
+    createAlignmentReaderFromPath(
+      path: string
+    ): Effect.Effect<AlignmentReaderHandle, LegacyBackendError>;
 
     createAlignmentReaderFromBytes(
       bytes: Uint8Array
-    ): Effect.Effect<AlignmentReaderHandle, BackendError>;
+    ): Effect.Effect<AlignmentReaderHandle, LegacyBackendError>;
 
-    createFastqReaderFromPath(path: string): Effect.Effect<FastqReaderHandle, BackendError>;
+    createFastqReaderFromPath(path: string): Effect.Effect<FastqReaderHandle, LegacyBackendError>;
 
-    createFastqReaderFromBytes(bytes: Uint8Array): Effect.Effect<FastqReaderHandle, BackendError>;
+    createFastqReaderFromBytes(
+      bytes: Uint8Array
+    ): Effect.Effect<FastqReaderHandle, LegacyBackendError>;
 
-    createFastaReaderFromPath(path: string): Effect.Effect<FastaReaderHandle, BackendError>;
+    createFastaReaderFromPath(path: string): Effect.Effect<FastaReaderHandle, LegacyBackendError>;
 
-    createFastaReaderFromBytes(bytes: Uint8Array): Effect.Effect<FastaReaderHandle, BackendError>;
+    createFastaReaderFromBytes(
+      bytes: Uint8Array
+    ): Effect.Effect<FastaReaderHandle, LegacyBackendError>;
 
     createFastqWriter(
       path: string | null,
       compress: boolean
-    ): Effect.Effect<FastqWriterHandle, BackendError>;
+    ): Effect.Effect<FastqWriterHandle, LegacyBackendError>;
 
     createFastaWriter(
       path: string | null,
       compress: boolean,
       lineWidth: number
-    ): Effect.Effect<FastaWriterHandle, BackendError>;
+    ): Effect.Effect<FastaWriterHandle, LegacyBackendError>;
 
     createPairedSequenceSorter(
       options: PairSortOptions
-    ): Effect.Effect<PairedSequenceSorterHandle, BackendError>;
+    ): Effect.Effect<PairedSequenceSorterHandle, LegacyBackendError>;
 
     createFastqSequenceSorter(
       options: FastqSequenceSortOptions
-    ): Effect.Effect<FastqSequenceSorterHandle, BackendError>;
+    ): Effect.Effect<FastqSequenceSorterHandle, LegacyBackendError>;
   }
 >()("@genotype-ts/BackendService") {
   static readonly NullLayer: Layer.Layer<BackendService> = Layer.succeed(
@@ -239,6 +273,10 @@ export class BackendService extends Context.Service<
       translateBatch: () => unavailable("translateBatch"),
       hashBatch: () => unavailable("hashBatch"),
       mergePairedReadsBatch: () => unavailable("mergePairedReadsBatch"),
+      readFastqBatches: () => Stream.fromEffect(unavailable("readFastqBatches")),
+      readFastqBatchesFromBytes: () => Stream.fromEffect(unavailable("readFastqBatchesFromBytes")),
+      writeFastqBatches: () => unavailable("writeFastqBatches"),
+      encodeFastqBatches: () => unavailable("encodeFastqBatches"),
       createAlignmentReaderFromPath: () => unavailable("createAlignmentReaderFromPath"),
       createAlignmentReaderFromBytes: () => unavailable("createAlignmentReaderFromBytes"),
       createFastqReaderFromPath: () => unavailable("createFastqReaderFromPath"),

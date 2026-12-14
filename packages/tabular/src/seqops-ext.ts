@@ -12,7 +12,9 @@
 import { SeqOps } from "@genotype-ts/core/seqops";
 import type { AbstractSequence } from "@genotype-ts/core/types";
 import type { JSONWriteOptions } from "@genotype-ts/core/formats/json";
-import { openForWriting } from "@genotype-ts/core/io/file-writer";
+import { writeText } from "@genotype-ts/core/io/file-writer";
+import { IOLayer } from "@genotype-ts/core/io/layers";
+import { Effect } from "effect";
 import { type ColumnId, type Fx2TabOptions, fx2tab, TabularOps } from "./fx2tab";
 
 declare module "@genotype-ts/core/seqops" {
@@ -55,6 +57,19 @@ declare module "@genotype-ts/core/operations" {
   }
 }
 
+async function* delimitedLines(source: AsyncIterable<AbstractSequence>, options: Fx2TabOptions) {
+  for await (const row of fx2tab(source, options)) yield `${row.__raw}\n`;
+}
+
+function writeDelimited(
+  path: string,
+  source: AsyncIterable<AbstractSequence>,
+  options: Fx2TabOptions
+) {
+  const lines = delimitedLines(source, options);
+  return Effect.runPromise(writeText(path, lines).pipe(Effect.provide(IOLayer)));
+}
+
 /**
  * Named export to make extension import explicit (trait-style).
  * Importing this symbol applies SeqOps tabular methods at module load time.
@@ -70,22 +85,14 @@ export const SeqOpsTabularExt = (() => {
     path: string,
     options: Omit<Fx2TabOptions, "delimiter"> = {}
   ): Promise<void> {
-    await openForWriting(path, async (handle) => {
-      for await (const row of fx2tab(this, { ...options, delimiter: "\t" })) {
-        await handle.writeString(`${row.__raw}\n`);
-      }
-    });
+    await writeDelimited(path, this, { ...options, delimiter: "\t" });
   };
 
   SeqOps.prototype.writeCSV = async function (
     path: string,
     options: Omit<Fx2TabOptions, "delimiter"> = {}
   ): Promise<void> {
-    await openForWriting(path, async (handle) => {
-      for await (const row of fx2tab(this, { ...options, delimiter: "," })) {
-        await handle.writeString(`${row.__raw}\n`);
-      }
-    });
+    await writeDelimited(path, this, { ...options, delimiter: "," });
   };
 
   SeqOps.prototype.writeDSV = async function (
@@ -93,11 +100,7 @@ export const SeqOpsTabularExt = (() => {
     delimiter: string,
     options: Omit<Fx2TabOptions, "delimiter"> = {}
   ): Promise<void> {
-    await openForWriting(path, async (handle) => {
-      for await (const row of fx2tab(this, { ...options, delimiter })) {
-        await handle.writeString(`${row.__raw}\n`);
-      }
-    });
+    await writeDelimited(path, this, { ...options, delimiter });
   };
 
   SeqOps.prototype.writeJSON = async function (

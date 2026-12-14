@@ -52,6 +52,18 @@ try {
     ["r1", "fastq", "ATCG", "!I#J", "phred33", 4],
     ["r2", "fastq", "GCTA", "K$L%", "phred33", 4],
   ]);
+  for (const compression of ["other", "constructor", "toString", "__proto__"]) {
+    const rows = seqops(reads()).toTabular({
+      columns: ["id", "sequence", "quality"],
+      header: false,
+    });
+    // @ts-expect-error JavaScript can still supply non-codec names. They use the default.
+    await rows.writeParquet(path, { compression });
+    assert.deepEqual(
+      (await fromParquet(path).collect()).map((row) => row.id),
+      ["r1", "r2"]
+    );
+  }
   console.log("Installed Parquet extensions round-tripped public FASTQ records");
 } finally {
   await rm(dir, { recursive: true, force: true });

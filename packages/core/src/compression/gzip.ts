@@ -5,7 +5,7 @@
  * one-shot and streaming APIs for compression and decompression.
  */
 
-import { gunzipSync, gzipSync, Gunzip, Gzip } from "fflate";
+import { gzipSync, Gunzip, Gzip } from "fflate";
 import { CompressionError } from "@genotype-ts/core/errors";
 import type { DecompressorOptions } from "@genotype-ts/core/types";
 
@@ -59,6 +59,50 @@ function validateGzipMagic(data: Uint8Array): void {
   }
 }
 
+function gunzipMembers(input: Uint8Array, maxSize: number): Uint8Array {
+  const bytes = new DataView(input.buffer, input.byteOffset, input.byteLength);
+  const parts: Uint8Array[] = [];
+  let size = 0;
+  let memberStart = 0;
+  let memberSize = 0;
+
+  const finishMember = (end: number) => {
+    // Minimum gzip member: 10-byte header, 2-byte DEFLATE stream, 8-byte trailer.
+    if (end - memberStart < 20 || bytes.getUint32(end - 4, true) !== memberSize % 2 ** 32) {
+      throw new CompressionError("invalid gzip data: member size", "gzip", "decompress");
+    }
+    memberStart = end;
+    memberSize = 0;
+  };
+
+  const decoder = new Gunzip((part) => {
+    size += part.byteLength;
+    memberSize += part.byteLength;
+    if (size > maxSize) {
+      throw new CompressionError(
+        `Decompressed size ${size} exceeds maximum ${maxSize}`,
+        "gzip",
+        "decompress"
+      );
+    }
+    if (part.byteLength > 0) parts.push(part);
+  });
+  decoder.onmember = finishMember;
+  decoder.push(input, true);
+  finishMember(input.byteLength);
+
+  const [only] = parts;
+  if (only && parts.length === 1) return only;
+
+  const result = new Uint8Array(size);
+  let offset = 0;
+  for (const part of parts) {
+    result.set(part, offset);
+    offset += part.byteLength;
+  }
+  return result;
+}
+
 /**
  * Decompress gzip data
  *
@@ -77,17 +121,7 @@ export async function decompress(
   const maxSize = options.maxOutputSize ?? MAX_OUTPUT_SIZE;
 
   try {
-    const result = gunzipSync(compressed);
-
-    if (result.length > maxSize) {
-      throw new CompressionError(
-        `Decompressed size ${result.length} exceeds maximum ${maxSize}`,
-        "gzip",
-        "decompress"
-      );
-    }
-
-    return result;
+    return gunzipMembers(compressed, maxSize);
   } catch (error) {
     if (error instanceof CompressionError) throw error;
     throw new CompressionError(

@@ -6,6 +6,7 @@
  */
 
 import { describe, expect, test } from "vitest";
+import { zstdCompressSync } from "node:zlib";
 import {
   compress,
   createCompressionStream,
@@ -63,6 +64,53 @@ describe("Zstd Compression", () => {
   });
 
   describe("decompress", () => {
+    test("decodes concatenated frames and enforces the compressed input limit", async () => {
+      const input = Buffer.concat([zstdCompressSync("AAAA"), zstdCompressSync("B")]);
+
+      const decoded = await decompress(input, { maxOutputSize: input.length });
+      expect(Buffer.from(decoded)).toEqual(Buffer.from("AAAAB"));
+      await expect(decompress(input, { maxOutputSize: 0 })).rejects.toThrow(
+        /Compressed size .* exceeds maximum 0/
+      );
+    });
+
+    test("decodes an empty frame and empty frames between nonempty frames", async () => {
+      const empty = zstdCompressSync("");
+      expect(await decompress(empty)).toEqual(new Uint8Array());
+
+      const input = Buffer.concat([zstdCompressSync("A"), empty, zstdCompressSync("B")]);
+      expect(Buffer.from(await decompress(input))).toEqual(Buffer.from("AB"));
+    });
+
+    test("decodes ten thousand independent frames", async () => {
+      const frame = zstdCompressSync("A");
+      const input = Buffer.concat(Array.from({ length: 10_000 }, () => frame));
+
+      const decoded = await decompress(input);
+      expect(Buffer.from(decoded).equals(Buffer.alloc(10_000, "A"))).toBe(true);
+    });
+
+    test("rejects a truncated second frame after a valid first frame", async () => {
+      const second = zstdCompressSync("B");
+      const input = Buffer.concat([zstdCompressSync("AAAA"), second.subarray(0, -1)]);
+
+      await expect(decompress(input)).rejects.toThrow(CompressionError);
+    });
+
+    test.each([{ bufferSize: 1023 }, { maxOutputSize: -1 }])(
+      "rejects invalid decompression options: %j",
+      async (options) => {
+        const compressed = zstdCompressSync("AAAA");
+
+        await expect(decompress(compressed, options)).rejects.toMatchObject({
+          format: "zstd",
+          operation: "validate",
+          message: expect.stringMatching(/^Invalid decompressor options:/),
+        });
+        expect(() => createStream(options)).toThrow(/Invalid decompressor options:/);
+      }
+    );
+
     test("should decompress data successfully", async () => {
       // First compress, then decompress
       const original = MOCK_FASTA_DATA;
@@ -120,10 +168,11 @@ describe("Zstd Compression", () => {
       // This should still fail because the data is invalid, but not on magic bytes
       const invalidData = new Uint8Array([0x00, 0x00, 0x00, 0x00, 0x00]);
 
-      await expect(decompress(invalidData, { validateIntegrity: false })).rejects.toThrow(
-        CompressionError
-      );
-      // Should not mention magic bytes
+      await expect(decompress(invalidData, { validateIntegrity: false })).rejects.toMatchObject({
+        format: "zstd",
+        operation: "decompress",
+        message: expect.stringMatching(/^Zstd decompression failed:/),
+      });
     });
   });
 
@@ -291,6 +340,21 @@ describe("Zstd Compression", () => {
   });
 
   describe("wrapStream", () => {
+    test.each([1, 17, 65_536])("decodes concatenated frames in %i-byte chunks", async (size) => {
+      const data = Buffer.concat([zstdCompressSync("AAAA"), zstdCompressSync("B")]);
+      const input = new ReadableStream<Uint8Array>({
+        start(controller) {
+          for (let offset = 0; offset < data.length; offset += size) {
+            controller.enqueue(data.subarray(offset, offset + size));
+          }
+          controller.close();
+        },
+      });
+
+      const decoded = wrapStream(input, { maxOutputSize: data.length });
+      expect(Buffer.from(await new Response(decoded).arrayBuffer())).toEqual(Buffer.from("AAAAB"));
+    });
+
     test("should wrap readable stream for decompression", async () => {
       const original = MOCK_FASTA_DATA;
       const compressed = await compress(original);

@@ -6,8 +6,10 @@
  * then serializes to Parquet bytes and writes to disk.
  */
 
-import { Effect } from "effect";
-import { writeBytes } from "@genotype-ts/core/io/file-writer";
+import { Effect, Match, Predicate, Stream } from "effect";
+import { FileIOError } from "@genotype-ts/core/io/file-reader";
+import { writeChunks } from "@genotype-ts/core/io/file-writer";
+import { IOLayer } from "@genotype-ts/core/io/layers";
 import type { Fx2TabRow, ColumnId } from "@genotype-ts/tabular/fx2tab";
 import { collectColumns, buildArrowTable, arrowTableToIPC } from "./arrow";
 import { initParquetWasm } from "./wasm-init";
@@ -44,43 +46,36 @@ export const serializeToParquet = <Columns extends readonly (ColumnId | string)[
       try: () => parquetWasm.Table.fromIPCStream(ipcBytes),
       catch: (cause) =>
         new ParquetWriteError({
-          message: `Failed to create wasm table from IPC: ${cause instanceof Error ? cause.message : String(cause)}`,
+          message: `Failed to create wasm table from IPC: ${Predicate.isError(cause) ? cause.message : String(cause)}`,
           path: "",
           cause,
         }),
     });
 
-    let writerProperties:
-      | ReturnType<
-          ReturnType<typeof parquetWasm.WriterPropertiesBuilder.prototype.setCompression>["build"]
-        >
-      | undefined;
-
-    if (options?.compression && options.compression !== "uncompressed") {
-      const compressionMap: Record<string, number> = {
-        snappy: parquetWasm.Compression.SNAPPY,
-        gzip: parquetWasm.Compression.GZIP,
-        zstd: parquetWasm.Compression.ZSTD,
-        lz4: parquetWasm.Compression.LZ4,
-        brotli: parquetWasm.Compression.BROTLI,
-      };
-
-      const compression = compressionMap[options.compression];
-      if (compression !== undefined) {
-        writerProperties = new parquetWasm.WriterPropertiesBuilder()
-          .setCompression(compression)
-          .build();
-      }
-    }
+    const codec = Match.value(options?.compression).pipe(
+      Match.when("snappy", () => parquetWasm.Compression.SNAPPY),
+      Match.when("gzip", () => parquetWasm.Compression.GZIP),
+      Match.when("zstd", () => parquetWasm.Compression.ZSTD),
+      Match.when("lz4", () => parquetWasm.Compression.LZ4),
+      Match.when("brotli", () => parquetWasm.Compression.BROTLI),
+      Match.orElse((_default: "uncompressed" | undefined) => undefined)
+    );
 
     return yield* Effect.try({
-      try: () => parquetWasm.writeParquet(wasmTable, writerProperties ?? null),
-      catch: (cause) =>
-        new ParquetWriteError({
-          message: `parquet-wasm serialization failed: ${cause instanceof Error ? cause.message : String(cause)}`,
+      try: () => {
+        const properties = Predicate.isUndefined(codec)
+          ? null
+          : new parquetWasm.WriterPropertiesBuilder().setCompression(codec).build();
+        return parquetWasm.writeParquet(wasmTable, properties);
+      },
+      catch: (cause) => {
+        const reason = Predicate.isError(cause) ? cause.message : String(cause);
+        return new ParquetWriteError({
+          message: `parquet-wasm serialization failed: ${reason}`,
           path: "",
           cause,
-        }),
+        });
+      },
     });
     // Note: writeParquet consumes the wasm table; no .free() needed.
   });
@@ -100,12 +95,19 @@ export async function writeParquet<Columns extends readonly (ColumnId | string)[
   options?: ParquetWriteOptions & { signal?: AbortSignal }
 ): Promise<void> {
   const { signal, ...writeOptions } = options ?? {};
-  const parquetBytes = await Effect.runPromise(
-    serializeToParquet(source, writeOptions).pipe(
-      Effect.mapError((e) => new ParquetWriteError({ message: e.message, path, cause: e.cause }))
-    ),
-    signal ? { signal } : undefined
+  const serialize = serializeToParquet(source, writeOptions).pipe(
+    Effect.mapError((e) => new ParquetWriteError({ message: e.message, path, cause: e.cause }))
   );
 
-  await writeBytes(path, parquetBytes);
+  const save = (bytes: Uint8Array) =>
+    writeChunks(path, Stream.make(bytes)).pipe(
+      Effect.mapError(
+        (cause) =>
+          new FileIOError({ message: cause.message, filePath: path, operation: "write", cause })
+      ),
+      Effect.provide(IOLayer)
+    );
+
+  const program = serialize.pipe(Effect.flatMap(save));
+  await Effect.runPromise(program, signal ? { signal } : undefined);
 }

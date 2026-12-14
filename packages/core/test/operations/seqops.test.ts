@@ -418,6 +418,44 @@ describe("SeqOps", () => {
   });
 
   describe("writeFastq method", () => {
+    test("preserves existing alignment and empty quality bytes with an invalid unused default", async () => {
+      const scored = {
+        ...createFastqRecord({
+          id: "read",
+          sequence: "AC",
+          quality: ";h",
+          qualityEncoding: "solexa",
+          description: "alignment description",
+        }),
+        length: 9,
+      };
+      const empty = createFastq("empty", "", "");
+      const tempFile = join(tmpdir(), `test-alignment-quality-${Date.now()}.fastq`);
+      try {
+        await seqops(
+          toAsync([{ ...scored, format: "bam" }, { ...scored, format: "sam" }, empty])
+        ).writeFastq(tempFile, " ");
+        expect(await fs.readFile(tempFile, "utf-8")).toBe(
+          "@read alignment description\nAC\n+\n;h\n".repeat(2) + "@empty\n\n+\n\n"
+        );
+      } finally {
+        await fs.rm(tempFile, { force: true });
+      }
+    });
+
+    test("reports a quality length mismatch even when the declared length agrees", async () => {
+      const empty = createFastq("empty", "", "");
+      const record = { ...createFastq("read", "AC", "!I"), length: 0, quality: empty.quality };
+      const tempFile = join(tmpdir(), `test-quality-length-${Date.now()}.fastq`);
+      try {
+        const write = seqops(toAsync([record])).writeFastq(tempFile);
+        await expect(write).rejects.toBeInstanceOf(Schema.SchemaError);
+        await expect(write).rejects.toThrow("Sequence and quality lengths differ");
+      } finally {
+        await fs.rm(tempFile, { force: true });
+      }
+    });
+
     test("does not rescan existing quality and ignores an unused default pattern", async () => {
       const record = createFastq("read", "AC", "II");
       const scan = vi.spyOn(record.quality, "charCodeAt");
@@ -445,11 +483,11 @@ describe("SeqOps", () => {
     });
 
     test("writes omitted IDs and generates quality from actual sequence length", async () => {
-      const record = { ...createSequence("source", "AC"), id: "", length: 9 };
+      const record = { ...createSequence("source", "ACGTA"), id: "", length: 9 };
       const tempFile = join(tmpdir(), `test-omitted-${Date.now()}.fastq`);
       try {
         await seqops(toAsync([record])).writeFastq(tempFile, "IJ");
-        expect(await fs.readFile(tempFile, "utf-8")).toBe("@\nAC\n+\nIJ\n");
+        expect(await fs.readFile(tempFile, "utf-8")).toBe("@\nACGTA\n+\nIJIJI\n");
       } finally {
         await fs.unlink(tempFile);
       }

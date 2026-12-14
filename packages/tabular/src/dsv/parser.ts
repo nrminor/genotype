@@ -11,7 +11,7 @@ import { dsvFormat } from "d3-dsv";
 import { CompressionDetector } from "@genotype-ts/core/compression/detector";
 import { wrapStream as wrapGzipStream } from "@genotype-ts/core/compression/gzip";
 import { wrapStream as wrapZstdStream } from "@genotype-ts/core/compression/zstd";
-import { Effect, Predicate, Stream } from "effect";
+import { Effect, Option, Predicate, Stream } from "effect";
 import {
   CompressionError,
   DSVParseError,
@@ -224,13 +224,11 @@ export class DSVParser extends AbstractParser<DSVRecord, DSVParserOptions> {
     const stream = Stream.unwrap(
       Effect.gen({ self: this }, function* () {
         const detectionStream = yield* createStream(path, {});
-        const detection = yield* Effect.promise(() =>
-          CompressionDetector.fromStream(detectionStream)
-        );
+        const format = yield* sampleCompression(detectionStream);
 
         const fileStream = yield* createStream(path, {});
         const processedStream =
-          detection.format !== "none" ? decompressStream(fileStream, detection.format) : fileStream;
+          format !== "none" ? decompressStream(fileStream, format) : fileStream;
 
         const text = yield* Effect.tryPromise({
           try: () => streamToString(processedStream),
@@ -333,6 +331,28 @@ export class TSVParser extends DSVParser {
     super({ ...options, delimiter: "\t" });
   }
 }
+
+const detectionError = (cause: unknown) =>
+  CompressionError.fromSystemError("none", "detect", cause);
+
+const sampleCompression = Effect.fnUntraced(function* (sample: ReadableStream<Uint8Array>) {
+  const bytes = Stream.fromReadableStream({
+    evaluate: () => sample,
+    onError: detectionError,
+  });
+
+  const first = yield* Stream.runHead(bytes);
+  const header = Option.filter(first, (chunk) => chunk.byteLength > 0);
+
+  return yield* Option.match(header, {
+    onNone: () => Effect.succeed<CompressionFormat>("none"),
+    onSome: (chunk) =>
+      Effect.try({
+        try: () => CompressionDetector.fromMagicBytes(chunk).format,
+        catch: detectionError,
+      }),
+  });
+});
 
 /**
  * Decompress a stream based on detected compression format.

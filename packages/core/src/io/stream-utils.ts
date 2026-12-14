@@ -6,85 +6,65 @@
  * cross-platform compatibility.
  */
 
+import { Array as Arr, Cause, Effect, Predicate, Schema, Stream } from "effect";
 import { BufferError, MemoryError, StreamError } from "@genotype-ts/core/errors";
 import type { LineProcessingResult } from "@genotype-ts/core/types";
 import { detectRuntime } from "./runtime";
 
 // Constants for stream processing
-const MAX_LINE_LENGTH = 1_000_000; // 1MB max line length
-const MAX_BUFFER_SIZE = 10_485_760; // 10MB max buffer
+// String lengths are measured in UTF-16 code units, not input bytes.
+const MAX_LINE_LENGTH = 1_000_000;
+const MAX_BUFFER_SIZE = 10_485_760;
 const MEMORY_CHECK_INTERVAL = 1000; // Check memory every 1000 lines
 
-/**
- * Convert ReadableStream<Uint8Array> to async iterable of lines
- *
- * Handles line buffering properly to ensure complete lines are yielded
- * even when chunks don't align with line boundaries.
- *
- * @param stream Stream of binary data to process
- * @param encoding Text encoding to use (default: 'utf8')
- * @yields Complete lines of text
- * @throws {StreamError} If stream processing fails
- * @throws {BufferError} If line is too long or buffer overflow occurs
- * @example Line-by-line processing
- * ```typescript
- * const stream = await createStream('/path/to/genome.fasta');
- * for await (const line of readLines(stream)) {
- *   if (line.startsWith('>')) {
- *     console.log('Found header:', line);
- *   }
- * }
- * ```
- */
-export async function* readLines(
-  stream: ReadableStream<Uint8Array>,
-  encoding: "utf8" | "ascii" | "binary" = "utf8"
-): AsyncIterable<string> {
-  // TypeScript guarantees types - no defensive checking needed
+type Encoding = "utf8" | "ascii" | "binary";
+type LineBatch = Arr.NonEmptyReadonlyArray<string>;
 
-  const reader = stream.getReader();
-  // TextDecoder doesn't support 'ascii', use 'utf-8' for both utf8 and ascii
-  // For binary encoding, use 'iso-8859-1' (which is the standard label for latin1)
-  const decoderEncoding: any = encoding === "binary" ? "iso-8859-1" : "utf-8";
-  const decoder = new TextDecoder(decoderEncoding);
-  let buffer = "";
-  let lineCount = 0;
-  let totalBytesProcessed = 0;
+const isLineLimitError = Schema.is(
+  Schema.Union([Schema.instanceOf(BufferError), Schema.instanceOf(MemoryError)])
+);
 
-  try {
-    while (true) {
-      const { done, value } = await reader.read();
+function lineError(cause: unknown, bytesProcessed: number) {
+  if (isLineLimitError(cause)) return cause;
+  return new StreamError(
+    `Line reading failed: ${Predicate.isError(cause) ? cause.message : String(cause)}`,
+    "read",
+    bytesProcessed
+  );
+}
 
-      if (done) {
-        // Process any remaining data in buffer
-        if (buffer.trim()) {
-          yield buffer;
-          lineCount++;
-        }
-        break;
-      }
+/** Source acquisition is lazy; the byte offset callback is for ordinary error translation. */
+function readLinesStream<E, R>(
+  source: (bytesProcessed: () => number) => Stream.Stream<Uint8Array, E, R>,
+  encoding: Encoding
+) {
+  return Stream.suspend(() => {
+    let totalBytesProcessed = 0;
+    let buffer = "";
+    let untilCheck = MEMORY_CHECK_INTERVAL;
 
-      // Decode chunk and add to buffer
-      const chunk = decoder.decode(value, { stream: true });
-      buffer += chunk;
-      totalBytesProcessed += value.length;
+    function* decodeChunk(decoder: TextDecoder, bytes: Uint8Array): Generator<LineBatch, void> {
+      buffer += decoder.decode(bytes, { stream: true });
+      totalBytesProcessed += bytes.length;
 
-      // Process complete lines
-      const result = processBuffer(buffer);
-      buffer = result.remainder;
+      const { lines, remainder } = processBuffer(buffer);
+      buffer = remainder;
 
-      // Yield complete lines
-      for (const line of result.lines) {
-        yield line;
-        lineCount++;
+      for (let start = 0; start < lines.length; ) {
+        const count = Math.min(lines.length - start, untilCheck);
+        const end = start + count;
+        const batch = start === 0 && end === lines.length ? lines : lines.slice(start, end);
+        if (Arr.isArrayNonEmpty(batch)) yield batch;
 
-        // Periodic memory check
-        if (lineCount % MEMORY_CHECK_INTERVAL === 0) {
+        // The old check happened *after* the caller resumed from line 1000.
+        untilCheck -= count;
+        if (untilCheck === 0) {
           checkMemoryUsage(buffer.length, totalBytesProcessed);
+          untilCheck = MEMORY_CHECK_INTERVAL;
         }
+        start = end;
       }
 
-      // Check buffer size to prevent memory exhaustion
       if (buffer.length > MAX_BUFFER_SIZE) {
         throw new BufferError(
           `Buffer overflow: ${buffer.length} bytes exceeds maximum ${MAX_BUFFER_SIZE}`,
@@ -94,27 +74,70 @@ export async function* readLines(
       }
     }
 
-    // Final decode call
-    const finalChunk = decoder.decode();
-    if (finalChunk) {
-      buffer += finalChunk;
-      if (buffer.trim()) {
-        yield buffer;
-        lineCount++;
+    function* finish(decoder: TextDecoder): Generator<LineBatch, void> {
+      // Preserve the old two-stage EOF, including the possible repeated prefix.
+      if (buffer.trim()) yield [buffer];
+      const finalChunk = decoder.decode();
+      if (finalChunk) {
+        buffer += finalChunk;
+        if (buffer.trim()) yield [buffer];
       }
     }
-  } catch (error) {
-    if (error instanceof BufferError || error instanceof MemoryError) {
-      throw error;
-    }
-    throw new StreamError(
-      `Line reading failed: ${error instanceof Error ? error.message : String(error)}`,
-      "read",
-      totalBytesProcessed
+
+    const decoder = new TextDecoder(encoding === "binary" ? "iso-8859-1" : "utf-8");
+
+    const emit = (batches: Generator<LineBatch, void>) => {
+      const pull = Effect.try({
+        try: () => batches.next(),
+        catch: (cause) => lineError(cause, totalBytesProcessed),
+      }).pipe(Effect.flatMap((item) => (item.done ? Cause.done() : Effect.succeed(item.value))));
+      return Stream.fromPull(Effect.succeed(pull));
+    };
+
+    return source(() => totalBytesProcessed).pipe(
+      Stream.flatMap((bytes) => emit(decodeChunk(decoder, bytes))),
+      Stream.concat(emit(finish(decoder)))
     );
-  } finally {
-    reader.releaseLock();
-  }
+  });
+}
+
+/**
+ * Convert ReadableStream<Uint8Array> to async iterable of lines
+ *
+ * Handles line buffering properly to ensure complete lines are yielded
+ * even when chunks don't align with line boundaries.
+ *
+ * @param stream Stream of binary data to process
+ * @param encoding Text encoding to use (default: 'utf8')
+ * @returns A single-use iterable. Breaking iteration awaits cancellation of the reader.
+ * @throws {StreamError} If stream processing fails
+ * @throws {BufferError} If line is too long or buffer overflow occurs
+ * @example Line-by-line processing
+ * ```typescript
+ * const stream = await createStreamPromise('/path/to/genome.fasta');
+ * for await (const line of readLines(stream)) {
+ *   if (line.startsWith('>')) {
+ *     console.log('Found header:', line);
+ *   }
+ * }
+ * ```
+ */
+export function readLines(
+  stream: ReadableStream<Uint8Array>,
+  encoding: Encoding = "utf8"
+): AsyncIterable<string> {
+  const lines = readLinesStream(
+    (bytesProcessed) =>
+      Stream.fromReadableStream({
+        evaluate: () => stream,
+        releaseLockOnEnd: false,
+        onError: (cause) => lineError(cause, bytesProcessed()),
+      }),
+    encoding
+  );
+  // Share one iterator so repeated iteration cannot reacquire the Web stream.
+  const iterator = Stream.toAsyncIterable(lines)[Symbol.asyncIterator]();
+  return { [Symbol.asyncIterator]: () => iterator };
 }
 
 /**
@@ -211,20 +234,10 @@ export function processBuffer(buffer: string): LineProcessingResult {
 }
 
 function checkMemoryUsage(bufferSize: number, totalProcessed: number): void {
-  // TypeScript guarantees types - check meaningful invariants only
-
   const estimatedMemory = estimateMemoryUsage();
   const runtime = detectRuntime();
 
-  // Runtime-specific memory limits based on performance characteristics
-  const memoryLimits = {
-    node: 1_073_741_824, // 1GB for Node.js - conservative due to V8 limits
-    bun: 8_589_934_592, // 8GB for Bun - higher limit due to superior memory management and performance
-    deno: 1_073_741_824, // 1GB for Deno - conservative like Node.js (V8-based)
-    browser: 1_073_741_824,
-  };
-
-  const limit = memoryLimits[runtime];
+  const limit = runtime === "bun" ? 8_589_934_592 : 1_073_741_824;
 
   if (estimatedMemory > limit) {
     throw new MemoryError(
@@ -272,11 +285,3 @@ function estimateMemoryUsage(): number {
     return 0;
   }
 }
-
-/**
- * Stream utility class with Tiger Style compliance
- * @deprecated Use individual function imports for better tree-shaking
- *
- * Implements streaming algorithms optimized for genomic data formats
- * with proper memory management and error handling.
- */

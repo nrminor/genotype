@@ -1,12 +1,13 @@
 import { Match, Option, Predicate, Schema, SchemaGetter, SchemaIssue } from "effect";
+import type { FASTXSequence } from "@genotype-ts/core/types";
 import { GenotypeString } from "./genotype-string";
 
 export const QualityEncodingSchema = Schema.Literals(["phred33", "phred64", "solexa"]);
 export type QualityEncoding = typeof QualityEncodingSchema.Type;
 
-const GenotypeStringSchema = Schema.declare(
-  (value): value is GenotypeString => value instanceof GenotypeString
-);
+const isGenotypeString = (value: unknown): value is GenotypeString =>
+  value instanceof GenotypeString;
+const GenotypeStringSchema = Schema.declare(isGenotypeString);
 
 const OwnedString = Schema.Union([Schema.String, GenotypeStringSchema]).pipe(
   Schema.decodeTo(GenotypeStringSchema, {
@@ -57,6 +58,44 @@ const RecordShape = Schema.Struct({
 });
 
 export type FastqSequence = typeof RecordShape.Type;
+
+export type Scored = Pick<
+  FastqSequence,
+  "id" | "description" | "sequence" | "length" | "quality" | "qualityEncoding"
+>;
+
+function invalidRecord(): never {
+  const issue = new SchemaIssue.InvalidValue({
+    message: "Expected a sequence with both quality and qualityEncoding or neither",
+  });
+  throw new Schema.SchemaError(issue);
+}
+
+const invalidDescription = Predicate.not(Predicate.or(Predicate.isString, Predicate.isUndefined));
+const sequenceFields = { id: Match.string, sequence: isGenotypeString, length: Match.number };
+const withQuality = {
+  ...sequenceFields,
+  quality: isGenotypeString,
+  qualityEncoding: Match.is(...QualityEncodingSchema.literals),
+};
+
+export const scoredRecord = Match.type<FASTXSequence & { readonly format?: string }>().pipe(
+  Match.when({ description: invalidDescription }, invalidRecord),
+  Match.when(withQuality, (record): Option.Option<Scored> => Option.some(record)),
+  Match.whenOr(
+    { format: Match.is("fastq", "sam", "bam") },
+    { quality: Match.any },
+    { qualityEncoding: Match.any },
+    invalidRecord
+  ),
+  Match.when(sequenceFields, () => Option.none()),
+  Match.orElse(invalidRecord)
+);
+
+export function formatFastqText(seq: Scored): string {
+  const header = seq.description ? `@${seq.id} ${seq.description}` : `@${seq.id}`;
+  return `${header}\n${seq.sequence}\n+\n${seq.quality}\n`;
+}
 
 function invalid(path: ReadonlyArray<string | number>, message: string): SchemaIssue.Issue {
   const issue = new SchemaIssue.InvalidValue({ message });

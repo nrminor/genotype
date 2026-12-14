@@ -11,14 +11,12 @@
  */
 
 import { type } from "arktype";
-import { Effect, FileSystem, Schema, Stream } from "effect";
-import {
-  CompressionDetector,
-  CompressionService,
-  createDecompressor,
-} from "@genotype-ts/core/compression";
+import { Effect, FileSystem, Predicate, Schema, Stream } from "effect";
+import { CompressionDetector, CompressionService } from "@genotype-ts/core/compression";
 import type { FileMetadata, FileReaderOptions } from "@genotype-ts/core/types";
 import { FilePathSchema, FileReaderOptionsSchema } from "@genotype-ts/core/types";
+import { fileContents, selectMode, type ReadMode } from "../internal/io/files";
+import type { ReaderSettings } from "../internal/io/options";
 import { IOLayer, PlatformLayer } from "./layers";
 
 /** Typed error for file I/O failures within Effect pipelines. */
@@ -29,17 +27,6 @@ export class FileIOError extends Schema.TaggedError<FileIOError>()("FileIOError"
   cause: Schema.optional(Schema.Defect()),
 }) {}
 
-const DEFAULT_OPTIONS = {
-  bufferSize: 65536,
-  encoding: "utf8" as const,
-  maxFileSize: 104_857_600,
-  timeout: 30000,
-  concurrent: false,
-  autoDecompress: true,
-  compressionFormat: "none" as const,
-  decompressionOptions: {},
-} satisfies FileReaderOptions;
-
 const validatePath = (path: string) =>
   Effect.try({
     try: () => {
@@ -49,33 +36,64 @@ const validatePath = (path: string) =>
     },
     catch: (error) =>
       new FileIOError({
-        message: `Invalid file path: ${error instanceof type.errors ? error.summary : error instanceof Error ? error.message : String(error)}`,
+        message: `Invalid file path: ${error instanceof type.errors ? error.summary : Predicate.isError(error) ? error.message : String(error)}`,
         filePath: path,
         operation: "stat",
         cause: error instanceof type.errors ? undefined : error,
       }),
   });
 
-const mergeAndValidateOptions = (options: FileReaderOptions) => {
-  const merged = { ...DEFAULT_OPTIONS, ...options };
-  const result = FileReaderOptionsSchema(merged);
-  if (result instanceof type.errors) {
-    return Effect.fail(
-      new FileIOError({
-        message: `Invalid options: ${result.summary}`,
-        filePath: "",
-        operation: "read",
-      })
-    );
-  }
-  return Effect.succeed(merged);
-};
+const decodeSettings = Schema.decodeUnknownEffect(FileReaderOptionsSchema);
+
+const readSettings = (
+  path: string,
+  input: FileReaderOptions
+): Effect.Effect<ReaderSettings, FileIOError> =>
+  decodeSettings(input).pipe(
+    Effect.mapError(
+      (cause) =>
+        new FileIOError({
+          message: `Invalid options: ${cause.message}`,
+          filePath: path,
+          operation: "read",
+          cause,
+        })
+    )
+  );
+
+const asText = Effect.fnUntraced(function* (
+  fs: FileSystem.FileSystem,
+  path: string,
+  mode: ReadMode
+) {
+  if (mode._tag === "Raw") return yield* fs.readFileString(path);
+
+  const codec = yield* CompressionService;
+  const bytes = yield* fs.readFile(path);
+  const decoded = yield* codec.decompress(bytes, mode.format);
+  return new TextDecoder().decode(decoded);
+});
+
+const asWebStream = Effect.fnUntraced(function* (path: string, mode: ReadMode) {
+  const bytes = yield* fileContents(path, mode).pipe(
+    Effect.mapError(
+      (cause) =>
+        new FileIOError({
+          message: cause.message,
+          filePath: path,
+          operation: "read",
+          cause,
+        })
+    )
+  );
+  return yield* Stream.toReadableStreamEffect(bytes);
+});
 
 const mapPlatformError = (filePath: string, operation: "read" | "stat") =>
   Effect.mapError(
     (e: unknown) =>
       new FileIOError({
-        message: e instanceof Error ? e.message : String(e),
+        message: Predicate.isError(e) ? e.message : String(e),
         filePath,
         operation,
         cause: e,
@@ -117,34 +135,20 @@ const readToString = Effect.fn("FileReader.readToString")(function* (
   options: FileReaderOptions
 ) {
   const validatedPath = yield* validatePath(path);
-  const mergedOptions = yield* mergeAndValidateOptions(options);
-
-  let compressionFormat = mergedOptions.compressionFormat;
-  if (compressionFormat === "none") {
-    compressionFormat = CompressionDetector.fromExtension(validatedPath);
-  }
+  const settings = yield* readSettings(validatedPath, options);
 
   const fs = yield* FileSystem.FileSystem;
   const info = yield* fs.stat(validatedPath);
-  if (Number(info.size) > mergedOptions.maxFileSize) {
+  if (Number(info.size) > settings.maxFileSize) {
     return yield* new FileIOError({
-      message: `File too large: ${info.size} bytes exceeds limit of ${mergedOptions.maxFileSize} bytes`,
+      message: `File too large: ${info.size} bytes exceeds limit of ${settings.maxFileSize} bytes`,
       filePath: validatedPath,
       operation: "read",
     });
   }
 
-  if (!mergedOptions.autoDecompress || compressionFormat === "none") {
-    return yield* fs.readFileString(validatedPath);
-  }
-
-  const compressionService = yield* CompressionService;
-  const compressedBytes = yield* fs.readFile(validatedPath);
-  const decompressedBytes = yield* compressionService.decompress(
-    compressedBytes,
-    compressionFormat
-  );
-  return new TextDecoder().decode(decompressedBytes);
+  const mode = selectMode(validatedPath, settings);
+  return yield* asText(fs, validatedPath, mode);
 });
 
 const readByteRange = Effect.fn("FileReader.readByteRange")(function* (
@@ -197,7 +201,7 @@ const createStream = Effect.fn("FileReader.createStream")(function* (
   options: FileReaderOptions
 ) {
   const validatedPath = yield* validatePath(path);
-  const mergedOptions = yield* mergeAndValidateOptions(options);
+  const settings = yield* readSettings(validatedPath, options);
   const fs = yield* FileSystem.FileSystem;
 
   const pathExists = yield* fs.exists(validatedPath);
@@ -210,32 +214,16 @@ const createStream = Effect.fn("FileReader.createStream")(function* (
   }
 
   const info = yield* fs.stat(validatedPath);
-  if (Number(info.size) > mergedOptions.maxFileSize) {
+  if (Number(info.size) > settings.maxFileSize) {
     return yield* new FileIOError({
-      message: `File size ${info.size} exceeds maximum ${mergedOptions.maxFileSize}`,
+      message: `File size ${info.size} exceeds maximum ${settings.maxFileSize}`,
       filePath: validatedPath,
       operation: "read",
     });
   }
 
-  const effectStream = fs.stream(validatedPath, { chunkSize: mergedOptions.bufferSize });
-  let stream = Stream.toReadableStream(effectStream);
-
-  if (mergedOptions.autoDecompress) {
-    let compressionFormat = mergedOptions.compressionFormat;
-    if (compressionFormat === "none") {
-      compressionFormat = CompressionDetector.fromExtension(validatedPath);
-    }
-    if (compressionFormat !== "none") {
-      const decompressor = createDecompressor(compressionFormat);
-      stream = decompressor.wrapStream(stream, {
-        ...mergedOptions.decompressionOptions,
-        bufferSize: mergedOptions.bufferSize,
-      });
-    }
-  }
-
-  return stream;
+  const mode = selectMode(validatedPath, settings);
+  return yield* asWebStream(validatedPath, mode);
 });
 
 // ---------------------------------------------------------------------------
@@ -298,7 +286,10 @@ const readByteRangePromise = (
     runOptions
   );
 
-/** Create a streaming reader for a file with optional auto-decompression. */
+/**
+ * Read in 64 KiB raw chunks with optional decompression. Consume or cancel the
+ * returned stream; the run signal only governs its construction.
+ */
 const createStreamPromise = (
   path: string,
   options: FileReaderOptions = {},

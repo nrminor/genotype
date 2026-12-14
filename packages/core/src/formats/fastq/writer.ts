@@ -9,6 +9,7 @@ import { Effect } from "effect";
 import { ParseError } from "@genotype-ts/core/errors";
 import { BackendService, backendRuntime } from "@genotype-ts/core/backend/service";
 import type { FastqSequence } from "@genotype-ts/core/types";
+import { formatFastqText } from "../../internal/fastq-record";
 import { packFastqBatch } from "./batch";
 
 export class FastqWriter {
@@ -50,7 +51,6 @@ export class FastqWriter {
   }
 
   formatSequence(seq: FastqSequence): string {
-    const header = seq.description ? `@${seq.id} ${seq.description}` : `@${seq.id}`;
-    return `${header}\n${seq.sequence}\n+\n${seq.quality}\n`;
+    return formatFastqText(seq);
   }
 }

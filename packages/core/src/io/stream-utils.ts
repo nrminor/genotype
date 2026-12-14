@@ -33,71 +33,87 @@ function lineError(cause: unknown, bytesProcessed: number) {
   );
 }
 
+// One decoder per consumption. A suspended batch retains its line count and
+// remainder until the caller pulls again.
+class LineDecoder {
+  private readonly decoder: TextDecoder;
+  private buffer = "";
+  private untilCheck = MEMORY_CHECK_INTERVAL;
+  bytesProcessed = 0;
+
+  constructor(encoding: Encoding) {
+    this.decoder = new TextDecoder(encoding === "binary" ? "iso-8859-1" : "utf-8");
+  }
+
+  *decodeChunk(bytes: Uint8Array): Generator<LineBatch, void> {
+    this.buffer += this.decoder.decode(bytes, { stream: true });
+    this.bytesProcessed += bytes.length;
+
+    const { lines, remainder } = processBuffer(this.buffer);
+    this.buffer = remainder;
+
+    for (let start = 0; start < lines.length; ) {
+      const count = Math.min(lines.length - start, this.untilCheck);
+      const end = start + count;
+      const batch = start === 0 && end === lines.length ? lines : lines.slice(start, end);
+      if (Arr.isArrayNonEmpty(batch)) yield batch;
+
+      // Check only when the caller resumes after line 1000.
+      this.untilCheck -= count;
+      if (this.untilCheck === 0) {
+        checkMemoryUsage(this.buffer.length, this.bytesProcessed);
+        this.untilCheck = MEMORY_CHECK_INTERVAL;
+      }
+      start = end;
+    }
+
+    if (this.buffer.length > MAX_BUFFER_SIZE) {
+      throw new BufferError(
+        `Buffer overflow: ${this.buffer.length} bytes exceeds maximum ${MAX_BUFFER_SIZE}`,
+        this.buffer.length,
+        "overflow"
+      );
+    }
+  }
+
+  *finish(): Generator<LineBatch, void> {
+    // Preserve the two-stage EOF, including the possible repeated prefix.
+    if (this.buffer.trim()) yield [this.buffer];
+    const finalChunk = this.decoder.decode();
+    if (finalChunk) {
+      this.buffer += finalChunk;
+      if (this.buffer.trim()) yield [this.buffer];
+    }
+  }
+}
+
+function emit(batches: Generator<LineBatch, void>, bytesProcessed: () => number) {
+  const next = Effect.try({
+    try: () => batches.next(),
+    catch: (cause) => lineError(cause, bytesProcessed()),
+  });
+  const pull = next.pipe(
+    Effect.flatMap((item) => (item.done ? Cause.done() : Effect.succeed(item.value)))
+  );
+  return Stream.fromPull(Effect.succeed(pull));
+}
+
 /** Source acquisition is lazy; the byte offset callback is for ordinary error translation. */
 function readLinesStream<E, R>(
   source: (bytesProcessed: () => number) => Stream.Stream<Uint8Array, E, R>,
   encoding: Encoding
 ) {
   return Stream.suspend(() => {
-    let totalBytesProcessed = 0;
-    let buffer = "";
-    let untilCheck = MEMORY_CHECK_INTERVAL;
-
-    function* decodeChunk(decoder: TextDecoder, bytes: Uint8Array): Generator<LineBatch, void> {
-      buffer += decoder.decode(bytes, { stream: true });
-      totalBytesProcessed += bytes.length;
-
-      const { lines, remainder } = processBuffer(buffer);
-      buffer = remainder;
-
-      for (let start = 0; start < lines.length; ) {
-        const count = Math.min(lines.length - start, untilCheck);
-        const end = start + count;
-        const batch = start === 0 && end === lines.length ? lines : lines.slice(start, end);
-        if (Arr.isArrayNonEmpty(batch)) yield batch;
-
-        // The old check happened *after* the caller resumed from line 1000.
-        untilCheck -= count;
-        if (untilCheck === 0) {
-          checkMemoryUsage(buffer.length, totalBytesProcessed);
-          untilCheck = MEMORY_CHECK_INTERVAL;
-        }
-        start = end;
-      }
-
-      if (buffer.length > MAX_BUFFER_SIZE) {
-        throw new BufferError(
-          `Buffer overflow: ${buffer.length} bytes exceeds maximum ${MAX_BUFFER_SIZE}`,
-          buffer.length,
-          "overflow"
-        );
-      }
-    }
-
-    function* finish(decoder: TextDecoder): Generator<LineBatch, void> {
-      // Preserve the old two-stage EOF, including the possible repeated prefix.
-      if (buffer.trim()) yield [buffer];
-      const finalChunk = decoder.decode();
-      if (finalChunk) {
-        buffer += finalChunk;
-        if (buffer.trim()) yield [buffer];
-      }
-    }
-
-    const decoder = new TextDecoder(encoding === "binary" ? "iso-8859-1" : "utf-8");
-
-    const emit = (batches: Generator<LineBatch, void>) => {
-      const pull = Effect.try({
-        try: () => batches.next(),
-        catch: (cause) => lineError(cause, totalBytesProcessed),
-      }).pipe(Effect.flatMap((item) => (item.done ? Cause.done() : Effect.succeed(item.value))));
-      return Stream.fromPull(Effect.succeed(pull));
+    const decoder = new LineDecoder(encoding);
+    const bytesProcessed = () => decoder.bytesProcessed;
+    const chunks = source(bytesProcessed);
+    const decode = (bytes: Uint8Array) => {
+      const batches = decoder.decodeChunk(bytes);
+      return emit(batches, bytesProcessed);
     };
+    const tail = emit(decoder.finish(), bytesProcessed);
 
-    return source(() => totalBytesProcessed).pipe(
-      Stream.flatMap((bytes) => emit(decodeChunk(decoder, bytes))),
-      Stream.concat(emit(finish(decoder)))
-    );
+    return chunks.pipe(Stream.flatMap(decode), Stream.concat(tail));
   });
 }
 

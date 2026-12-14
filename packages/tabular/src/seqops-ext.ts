@@ -67,7 +67,7 @@ function writeDelimited(
   options: Fx2TabOptions
 ) {
   const lines = delimitedLines(source, options);
-  return Effect.runPromise(writeText(path, lines).pipe(Effect.provide(IOLayer)));
+  return writeText(path, lines).pipe(Effect.provide(IOLayer));
 }
 
 /**
@@ -85,14 +85,16 @@ export const SeqOpsTabularExt = (() => {
     path: string,
     options: Omit<Fx2TabOptions, "delimiter"> = {}
   ): Promise<void> {
-    await writeDelimited(path, this, { ...options, delimiter: "\t" });
+    const write = writeDelimited(path, this, { ...options, delimiter: "\t" });
+    await Effect.runPromise(write);
   };
 
   SeqOps.prototype.writeCSV = async function (
     path: string,
     options: Omit<Fx2TabOptions, "delimiter"> = {}
   ): Promise<void> {
-    await writeDelimited(path, this, { ...options, delimiter: "," });
+    const write = writeDelimited(path, this, { ...options, delimiter: "," });
+    await Effect.runPromise(write);
   };
 
   SeqOps.prototype.writeDSV = async function (
@@ -100,7 +102,8 @@ export const SeqOpsTabularExt = (() => {
     delimiter: string,
     options: Omit<Fx2TabOptions, "delimiter"> = {}
   ): Promise<void> {
-    await writeDelimited(path, this, { ...options, delimiter });
+    const write = writeDelimited(path, this, { ...options, delimiter });
+    await Effect.runPromise(write);
   };
 
   SeqOps.prototype.writeJSON = async function (

@@ -5,6 +5,7 @@ import { GenotypeString } from "./genotype-string";
 export const QualityEncodingSchema = Schema.Literals(["phred33", "phred64", "solexa"]);
 export type QualityEncoding = typeof QualityEncodingSchema.Type;
 
+// Schema.instanceOf requires a public constructor; GenotypeString owns construction.
 const isGenotypeString = (value: unknown): value is GenotypeString =>
   value instanceof GenotypeString;
 const GenotypeStringSchema = Schema.declare(isGenotypeString);
@@ -59,7 +60,7 @@ const RecordShape = Schema.Struct({
 
 export type FastqSequence = typeof RecordShape.Type;
 
-export type Scored = Pick<
+type Scored = Pick<
   FastqSequence,
   "id" | "description" | "sequence" | "length" | "quality" | "qualityEncoding"
 >;

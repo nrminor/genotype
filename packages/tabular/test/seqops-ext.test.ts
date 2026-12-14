@@ -136,6 +136,25 @@ describe("SeqOps tabular extension methods", () => {
     );
   });
 
+  test("JSONL preserves a producer's FileError and wraps other failures once", async () => {
+    const path = `${tempDir}/failed.jsonl`;
+    async function* rows(failure: Error): AsyncGenerator<never> {
+      throw failure;
+    }
+
+    const upstream = new FileError("source failed", "input", "read");
+    await expect(new TabularOps(rows(upstream)).writeJSONL(path)).rejects.toBe(upstream);
+
+    const cause = new Error("bad row");
+    const write = new TabularOps(rows(cause)).writeJSONL(path);
+    await expect(write).rejects.toBeInstanceOf(FileError);
+    await expect(write).rejects.toMatchObject({
+      filePath: path,
+      operation: "write",
+      systemError: cause,
+    });
+  });
+
   test("a formatter failure is translated without flushing an unfinished batch", async () => {
     const path = `${tempDir}/failed.tsv`;
     const failure = new Error("failed after first row");

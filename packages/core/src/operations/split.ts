@@ -7,7 +7,17 @@
  */
 
 import { type } from "arktype";
-import { Effect, FileSystem, Option, Predicate } from "effect";
+import {
+  Effect,
+  FileSystem,
+  flow,
+  Match,
+  Option,
+  Predicate,
+  Result,
+  Schema,
+  String as Str,
+} from "effect";
 import { SplitError, ValidationError } from "@genotype-ts/core/errors";
 import { FastaWriter } from "@genotype-ts/core/formats";
 import { appendString, writeText } from "@genotype-ts/core/io/file-writer";
@@ -59,19 +69,20 @@ const SplitOptionsSchema = type({
 
   // Validate regex syntax for by-id mode
   if (options.mode === "by-id") {
-    if (!options.idRegex) {
+    const { idRegex } = options;
+    if (!idRegex) {
       return ctx.reject({
         expected: "idRegex is required for by-id mode",
         path: ["idRegex"],
       });
     }
-    try {
-      new RegExp(options.idRegex);
-    } catch (error) {
-      const errorMessage = error instanceof Error ? error.message : "Invalid regex";
+    const pattern = Result.try(() => new RegExp(idRegex));
+    if (Result.isFailure(pattern)) {
+      const error = pattern.failure;
+      const detail = Predicate.isError(error) ? error.message : "Invalid regex";
       return ctx.reject({
         expected: "valid regex pattern",
-        actual: `${options.idRegex} (${errorMessage})`,
+        actual: `${idRegex} (${detail})`,
         path: ["idRegex"],
       });
     }
@@ -115,23 +126,25 @@ const SplitOptionsSchema = type({
   return true;
 });
 
-function splitFormatter(mode: "by-size" | "by-length" | "by-parts" | "by-id") {
+const isValidationFailure = Schema.is(Schema.instanceOf(type.errors));
+const nonBlankDescription = flow(Str.trim, Str.isNonEmpty);
+
+function splitFormatter(keepDescription = Str.isNonEmpty) {
   const fasta = new FastaWriter();
-  let format: "fasta" | "fastq" | undefined;
+  let preferFastq: boolean | undefined;
+
   return (seq: AbstractSequence) => {
     const scored = scoredRecord(seq);
-    format ??= Option.isSome(scored) ? "fastq" : "fasta";
-    if (format === "fastq" && Option.isSome(scored)) return formatFastqText(scored.value);
+    const hasQuality = Option.isSome(scored);
+    preferFastq ??= hasQuality;
+    if (preferFastq && hasQuality) return formatFastqText(scored.value);
 
     const { id, sequence, length, description } = seq;
-    const include = mode === "by-parts" ? description?.trim() : description;
-    return fasta.formatSequence({
-      format: "fasta",
-      id,
-      sequence,
-      length,
-      ...(include && Predicate.isNotUndefined(description) && { description }),
-    });
+    const include = Predicate.isNotUndefined(description) && keepDescription(description);
+    const record: FastaSequence = include
+      ? { format: "fasta", id, sequence, length, description }
+      : { format: "fasta", id, sequence, length };
+    return fasta.formatSequence(record);
   };
 }
 
@@ -155,7 +168,7 @@ export class SplitProcessor {
   ): AsyncIterable<SplitResult> {
     // Direct ArkType validation
     const validationResult = SplitOptionsSchema(options);
-    if (validationResult instanceof type.errors) {
+    if (isValidationFailure(validationResult)) {
       throw new ValidationError(`Invalid split options: ${validationResult.summary}`);
     }
 
@@ -166,23 +179,14 @@ export class SplitProcessor {
       ).pipe(Effect.provide(PlatformLayer))
     );
 
-    switch (options.mode) {
-      case "by-size":
-        yield* this.processBySize(source, options);
-        break;
-      case "by-parts":
-        yield* this.processByParts(source, options);
-        break;
-      case "by-length":
-        yield* this.processByLength(source, options);
-        break;
-      case "by-id":
-        yield* this.processById(source, options);
-        break;
-      case "by-region":
-        yield* this.processByRegion(source, options);
-        break;
-    }
+    yield* Match.value(options.mode).pipe(
+      Match.when("by-size", () => this.processBySize(source, options)),
+      Match.when("by-parts", () => this.processByParts(source, options)),
+      Match.when("by-length", () => this.processByLength(source, options)),
+      Match.when("by-id", () => this.processById(source, options)),
+      Match.when("by-region", () => this.processByRegion(source, options)),
+      Match.exhaustive
+    );
   }
 
   /**
@@ -217,14 +221,15 @@ export class SplitProcessor {
     const outputDir = options.outputDir ?? "./split";
     const prefix = options.filePrefix ?? "part";
     const extension = options.fileExtension ?? ".fasta";
-    const format = splitFormatter("by-size");
+    const format = splitFormatter();
 
     let currentPart = 1;
     let currentBatch: AbstractSequence[] = [];
-    const writeFile = (filePath: string, sequences: AbstractSequence[]) =>
-      Effect.runPromise(
-        writeText(filePath, splitLines(sequences, format)).pipe(Effect.provide(IOLayer))
-      );
+    const writeFile = (filePath: string, sequences: AbstractSequence[]) => {
+      const lines = splitLines(sequences, format);
+      const write = writeText(filePath, lines).pipe(Effect.provide(IOLayer));
+      return Effect.runPromise(write);
+    };
 
     for await (const sequence of source) {
       currentBatch.push(sequence);
@@ -272,7 +277,7 @@ export class SplitProcessor {
     const numParts = options.numParts ?? 2;
     const outputDir = options.outputDir ?? "./split";
     const prefix = options.filePrefix ?? "part";
-    const format = splitFormatter("by-parts");
+    const format = splitFormatter(nonBlankDescription);
 
     // Collection is legitimate here - need total count for round-robin distribution
     const sequences: AbstractSequence[] = [];
@@ -318,7 +323,7 @@ export class SplitProcessor {
     const outputDir = options.outputDir ?? "./split";
     const prefix = options.filePrefix ?? "part";
     const extension = options.fileExtension ?? ".fasta";
-    const format = splitFormatter("by-length");
+    const format = splitFormatter();
 
     let currentBases = 0;
     let currentPart = 1;
@@ -361,7 +366,7 @@ export class SplitProcessor {
     const outputDir = options.outputDir ?? "./split";
     const prefix = options.filePrefix ?? "group";
     const extension = options.fileExtension ?? ".fasta";
-    const format = splitFormatter("by-id");
+    const format = splitFormatter();
 
     const counts = new Map<string, number>();
 

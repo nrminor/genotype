@@ -308,6 +308,8 @@ export interface Fx2TabOptions<
  */
 export type Tab2FxOptions = typeof Tab2FxOptionsSchema.infer;
 
+const isFileError = Schema.is(Schema.instanceOf(FileError));
+
 /**
  * TabularOps - Chainable operations on tabular sequence data
  *
@@ -481,11 +483,11 @@ export class TabularOps<Columns extends readonly (ColumnId | string)[]> {
 
       await writeString(path, output);
     } catch (error) {
-      if (error instanceof FileError) {
+      if (isFileError(error)) {
         throw error;
       }
       throw new FileError(
-        `Failed to write JSON to ${path}: ${error instanceof Error ? error.message : String(error)}`,
+        `Failed to write JSON to ${path}: ${Predicate.isError(error) ? error.message : String(error)}`,
         path,
         "write",
         error
@@ -525,7 +527,7 @@ export class TabularOps<Columns extends readonly (ColumnId | string)[]> {
     try {
       await Effect.runPromise(writeText(path, lines()).pipe(Effect.provide(IOLayer)));
     } catch (error) {
-      if (error instanceof FileError) {
+      if (isFileError(error)) {
         throw error;
       }
       throw new FileError(

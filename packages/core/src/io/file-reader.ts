@@ -10,12 +10,11 @@
  * are provided for non-Effect callers.
  */
 
-import { type } from "arktype";
-import { Effect, FileSystem, Predicate, Schema, Stream } from "effect";
+import { Effect, FileSystem, Predicate, Schema, Stream, type Types } from "effect";
 import { CompressionDetector, CompressionService } from "@genotype-ts/core/compression";
 import type { FileMetadata, FileReaderOptions } from "@genotype-ts/core/types";
 import { FilePathSchema, FileReaderOptionsSchema } from "@genotype-ts/core/types";
-import { fileContents, selectMode, type ReadMode } from "../internal/io/files";
+import { fileContents, ReadMode, selectMode } from "../internal/io/files";
 import type { ReaderSettings } from "../internal/io/options";
 import { IOLayer, PlatformLayer } from "./layers";
 
@@ -27,21 +26,29 @@ export class FileIOError extends Schema.TaggedError<FileIOError>()("FileIOError"
   cause: Schema.optional(Schema.Defect()),
 }) {}
 
-const validatePath = (path: string) =>
-  Effect.try({
-    try: () => {
-      const result = FilePathSchema(path);
-      if (result instanceof type.errors) throw result;
-      return result;
-    },
-    catch: (error) =>
-      new FileIOError({
-        message: `Invalid file path: ${error instanceof type.errors ? error.summary : Predicate.isError(error) ? error.message : String(error)}`,
+const validatePath = Effect.fnUntraced(function* (path: string) {
+  // The path schema returns validation issues, but its normalization can throw.
+  const result = yield* Effect.try({
+    try: () => FilePathSchema(path),
+    catch: (cause) => {
+      const detail = Predicate.isError(cause) ? cause.message : String(cause);
+      return new FileIOError({
+        message: `Invalid file path: ${detail}`,
         filePath: path,
         operation: "stat",
-        cause: error instanceof type.errors ? undefined : error,
-      }),
+        cause,
+      });
+    },
   });
+  if (Predicate.isString(result)) return result;
+
+  return yield* new FileIOError({
+    message: `Invalid file path: ${result.summary}`,
+    filePath: path,
+    operation: "stat",
+    cause: undefined,
+  });
+});
 
 const decodeSettings = Schema.decodeUnknownEffect(FileReaderOptionsSchema);
 
@@ -61,13 +68,11 @@ const readSettings = (
     )
   );
 
-const asText = Effect.fnUntraced(function* (
+const decompressText = Effect.fnUntraced(function* (
   fs: FileSystem.FileSystem,
   path: string,
-  mode: ReadMode
+  mode: Types.ExtractTag<ReadMode, "Decompress">
 ) {
-  if (mode._tag === "Raw") return yield* fs.readFileString(path);
-
   const codec = yield* CompressionService;
   const bytes = yield* fs.readFile(path);
   const decoded = yield* codec.decompress(bytes, mode.format);
@@ -148,7 +153,10 @@ const readToString = Effect.fn("FileReader.readToString")(function* (
   }
 
   const mode = selectMode(validatedPath, settings);
-  return yield* asText(fs, validatedPath, mode);
+  return yield* ReadMode.match(mode, {
+    Raw: () => fs.readFileString(validatedPath),
+    Decompress: (compressed) => decompressText(fs, validatedPath, compressed),
+  });
 });
 
 const readByteRange = Effect.fn("FileReader.readByteRange")(function* (

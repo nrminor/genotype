@@ -1,5 +1,5 @@
 /** Whole-value Promise operations and composable streaming file terminals. */
-import { Effect, FileSystem, Path, Predicate } from "effect";
+import { Effect, FileSystem, Path } from "effect";
 import type { WriteOptions } from "@genotype-ts/core/types";
 import { writeValue } from "../internal/io/files";
 import { FileIOError } from "./file-reader";
@@ -9,9 +9,9 @@ export { writeChunks, writeText } from "../internal/io/files";
 
 const mapWriteError = (filePath: string) =>
   Effect.mapError(
-    (cause: unknown) =>
+    (cause: Error) =>
       new FileIOError({
-        message: Predicate.isError(cause) ? cause.message : String(cause),
+        message: cause.message,
         filePath,
         operation: "write",
         cause,

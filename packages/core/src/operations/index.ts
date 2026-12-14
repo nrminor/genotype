@@ -16,12 +16,7 @@ import { FastaWriter } from "@genotype-ts/core/formats";
 import { JSONLParser, type JSONParseOptions, JSONParser } from "@genotype-ts/core/formats/json";
 import { writeText } from "@genotype-ts/core/io/file-writer";
 import { IOLayer } from "@genotype-ts/core/io/layers";
-import {
-  formatFastqText,
-  QualitySchema,
-  type Scored,
-  scoredRecord,
-} from "../internal/fastq-record";
+import { formatFastqText, QualitySchema, scoredRecord } from "../internal/fastq-record";
 import type {
   AbstractSequence,
   AlignmentRecord,
@@ -97,31 +92,34 @@ import { WindowsProcessor } from "./windows";
 
 const decodeQualityPattern = Schema.decodeUnknownSync(QualitySchema);
 
+function withDefaultQuality(
+  record: AbstractSequence,
+  pattern: string
+): AbstractSequence & QualityScoreBearing {
+  const { id, sequence, description } = record;
+  const length = sequence.length;
+  const copies = pattern.length > 0 ? Math.ceil(length / pattern.length) : 0;
+  const scores = pattern.repeat(copies).substring(0, length);
+  return {
+    id,
+    sequence,
+    length,
+    quality: GenotypeString.fromString(scores),
+    qualityEncoding: "phred33",
+    ...(Predicate.isNotUndefined(description) && { description }),
+  };
+}
+
 async function* fastqLines(source: AsyncIterable<AbstractSequence>, pattern: string) {
   let checked: string | undefined;
 
-  function withDefault(record: AbstractSequence): Scored {
-    const { id, sequence, description } = record;
-    const length = sequence.length;
-    if (length > 0 && Predicate.isUndefined(checked)) {
-      checked = decodeQualityPattern({ quality: pattern, encoding: "phred33" });
-    }
-    const unit = checked ?? "";
-    const copies = unit.length > 0 ? Math.ceil(length / unit.length) : 0;
-    const quality = GenotypeString.fromString(unit.repeat(copies).substring(0, length));
-    return {
-      id,
-      sequence,
-      length,
-      quality,
-      qualityEncoding: "phred33",
-      ...(Predicate.isNotUndefined(description) && { description }),
-    };
-  }
-
   for await (const input of source) {
     const scored = scoredRecord(input);
-    const seq = Option.isSome(scored) ? scored.value : withDefault(input);
+    const hasQuality = Option.isSome(scored);
+    if (!hasQuality && input.sequence.length > 0) {
+      checked ??= decodeQualityPattern({ quality: pattern, encoding: "phred33" });
+    }
+    const seq = hasQuality ? scored.value : withDefaultQuality(input, checked ?? "");
     if (seq.sequence.length !== seq.quality.length) {
       const issue = new SchemaIssue.InvalidValue({
         message: "Sequence and quality lengths differ",
@@ -1740,9 +1738,9 @@ export class SeqOps<T extends AbstractSequence> {
    * ```
    */
   async writeFastq(path: string, defaultQuality: string = "I"): Promise<void> {
-    await Effect.runPromise(
-      writeText(path, fastqLines(this.source, defaultQuality)).pipe(Effect.provide(IOLayer))
-    );
+    const lines = fastqLines(this.source, defaultQuality);
+    const write = writeText(path, lines).pipe(Effect.provide(IOLayer));
+    await Effect.runPromise(write);
   }
 
   // --- Tabular methods (writeJSON, writeJSONL, toTabular, fx2tab, asRows,

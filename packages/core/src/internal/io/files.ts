@@ -1,4 +1,4 @@
-import { Cause, Channel, Effect, Option, Predicate, Schema, Stream } from "effect";
+import { Cause, Channel, Effect, Option, Predicate, Schema, Stream, type Types } from "effect";
 import type { PlatformError } from "effect/PlatformError";
 import { CompressionError } from "@genotype-ts/core/errors";
 import {
@@ -32,11 +32,10 @@ export function selectMode(path: string, settings: ReaderSettings): ReadMode {
   });
 }
 
-export const fileContents = Effect.fnUntraced(function* (path: string, mode: ReadMode) {
-  const raw = Bytes.readBytes(path);
-  if (mode._tag === "Raw") return raw;
-
-  const { format, options } = mode;
+const decompress = Effect.fnUntraced(function* (
+  path: string,
+  { format, options }: Types.ExtractTag<ReadMode, "Decompress">
+) {
   const transform = yield* Effect.try({
     try: () => createDecompressor(format).createStream(options),
     catch: (cause) => CompressionError.fromSystemError(format, "stream", cause),
@@ -51,8 +50,15 @@ export const fileContents = Effect.fnUntraced(function* (path: string, mode: Rea
     onError: (cause) => CompressionError.fromSystemError(format, "stream", cause),
   });
 
-  return raw.pipe(Stream.pipeThroughChannel(decode));
+  return Bytes.readBytes(path).pipe(Stream.pipeThroughChannel(decode));
 });
+
+export function fileContents(path: string, mode: ReadMode) {
+  return ReadMode.match(mode, {
+    Raw: () => Effect.succeed(Bytes.readBytes(path)),
+    Decompress: (settings) => decompress(path, settings),
+  });
+}
 
 const outputFormat = (path: string, options: WriteOptions) => {
   if (options.autoCompress === false) return "none";
@@ -121,9 +127,10 @@ const textBatches = Effect.fnUntraced(function* (source: AsyncIterable<string>) 
     catch: (cause) => (Predicate.isError(cause) ? cause : new Cause.UnknownError(cause)),
   });
 
-  return Stream.fromEffectRepeat(
-    next.pipe(Effect.flatMap((item) => (item.done ? Cause.done() : Effect.succeed(item.value))))
+  const pull = next.pipe(
+    Effect.flatMap((item) => (item.done ? Cause.done() : Effect.succeed(item.value)))
   );
+  return Stream.fromEffectRepeat(pull);
 });
 
 /**
@@ -131,5 +138,7 @@ const textBatches = Effect.fnUntraced(function* (source: AsyncIterable<string>) 
  * As with writeChunks, opening truncates the file and failures can leave partial output.
  * Interruption waits for outstanding I/O and iterator cleanup, potentially indefinitely.
  */
-export const writeText = (path: string, source: AsyncIterable<string>, options?: WriteOptions) =>
-  writeChunks(path, Stream.unwrap(textBatches(source)), options);
+export const writeText = (path: string, source: AsyncIterable<string>, options?: WriteOptions) => {
+  const batches = Stream.unwrap(textBatches(source));
+  return writeChunks(path, batches, options);
+};

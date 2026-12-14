@@ -1,53 +1,70 @@
-use genotype_engine as engine;
-use napi::bindgen_prelude::*;
-use napi::sys;
+use genotype_engine::EngineError;
+use napi::{bindgen_prelude::*, sys, Status};
 
-/// Only the migrated operations use the versioned exception transport.
-pub(super) fn binding_error(env: Env, error: engine::EngineError) -> napi::Error {
-    let message = error.to_string();
-    match decorate_error(&env, &message, error) {
+#[path = "../../shared/failure.rs"]
+mod failure;
+
+pub(crate) use failure::{closed_fastq_writer, finished_fasta_writer};
+use failure::{Failure, Kind, VERSION};
+
+pub(crate) fn engine_error(env: Env, error: EngineError) -> napi::Error {
+    let failure = Failure::from(error);
+    match decorate_error(&env, &failure) {
         Ok(exception) => napi::Error::from_unknown_without_coercion(exception),
-        Err(secondary) => construction_error(env, &message, &secondary),
+        Err(secondary) => construction_error(env, &failure.message, &secondary),
     }
 }
 
-fn decorate_error<'env>(
-    env: &'env Env,
-    message: &str,
-    error: engine::EngineError,
-) -> napi::Result<Unknown<'env>> {
-    let code = match error {
-        engine::EngineError::InvalidOffsets(_) => "InvalidOffsets",
-        engine::EngineError::InvalidArgument(_) => "InvalidArgument",
-        engine::EngineError::Io { .. } => "Io",
-        // Legacy sorter failures do not have a structured I/O source.
-        engine::EngineError::SequenceSort(_) => {
-            return env
-                .create_error(napi::Error::from_reason(message))?
-                .into_unknown(env);
-        }
+pub(crate) fn input_error(env: Env, error: napi::Error) -> napi::Error {
+    match error.status {
+        Status::InvalidArg
+        | Status::StringExpected
+        | Status::NumberExpected
+        | Status::BooleanExpected
+        | Status::ObjectExpected => engine_error(env, EngineError::InvalidArgument(error.reason)),
+        // In particular, preserve an exception thrown by a JS getter.
+        _ => error,
+    }
+}
+
+pub(crate) fn options_from_js<T: FromNapiValue>(env: Env, raw: Unknown<'_>) -> napi::Result<T> {
+    // Reading fields from null or undefined would leave a pending host exception.
+    if raw.get_type()? != ValueType::Object {
+        return Err(engine_error(
+            env,
+            EngineError::InvalidArgument("expected an options object".into()),
+        ));
+    }
+    T::from_unknown(raw).map_err(|error| input_error(env, error))
+}
+
+fn decorate_error<'env>(env: &'env Env, failure: &Failure) -> napi::Result<Unknown<'env>> {
+    let mut exception = env.create_error(napi::Error::from_reason(&failure.message))?;
+    let Some(code) = failure.kind.code() else {
+        return exception.into_unknown(env);
     };
-    let mut exception = env.create_error(napi::Error::from_reason(message))?;
     let mut payload = Object::new(env)?;
-    set(&mut payload, "version", 1u32)?;
+    set(&mut payload, "version", VERSION)?;
     set(&mut payload, "code", code)?;
-    set(&mut payload, "message", message)?;
-    if let engine::EngineError::Io { context, source } = error {
-        let fields = engine::IoDetails::new(context, &source);
+    set(&mut payload, "message", failure.message.as_str())?;
+
+    if let Kind::Io(fields) = &failure.kind {
         let mut details = Object::new(env)?;
-        set(&mut details, "context", fields.context)?;
-        set(&mut details, "kind", fields.kind)?;
+        set(&mut details, "context", fields.context.as_str())?;
+        set(&mut details, "kind", fields.kind.as_str())?;
         set(&mut details, "rawOsCode", fields.raw_os_code)?;
+
         let mut sources = env.create_array(0)?;
-        for (index, source) in fields.sources.into_iter().enumerate() {
+        for (index, source) in fields.sources.iter().enumerate() {
             // Define own elements so inherited setters cannot silently drop a source.
             sources.define_properties(&[Property::new()
                 .with_name(env, index.to_string())?
-                .with_napi_value(env, source)?])?;
+                .with_napi_value(env, source.as_str())?])?;
         }
         set(&mut details, "sources", sources)?;
         set(&mut payload, "details", details)?;
     }
+
     set(&mut exception, "genotypeFailure", payload)?;
     exception.into_unknown(env)
 }

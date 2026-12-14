@@ -1,68 +1,47 @@
 import { Effect, Match, Predicate, Schema } from "effect";
 
-const ioDetails = {
+const Stage = Schema.Literals(["open", "read", "write", "finish"]);
+export type Stage = typeof Stage.Type;
+
+const IODiagnostics = Schema.Struct({
   context: Schema.String,
   kind: Schema.String,
   rawOsCode: Schema.NullOr(Schema.Number.check(Schema.isInt32())),
   sources: Schema.Array(Schema.String),
-};
-
-export const IODiagnostics = Schema.TaggedUnion({
-  NotReported: {},
-  Reported: ioDetails,
 });
-export type IODiagnostics = typeof IODiagnostics.Type;
 
-/** The backend does not provide this operation. */
+const failure = {
+  stage: Schema.optional(Stage),
+  cause: Schema.Defect(),
+};
+const diagnostic = { ...failure, message: Schema.String };
+
+/** The backend does not provide this capability. */
 export class BackendUnavailableError extends Schema.TaggedError<BackendUnavailableError>()(
   "BackendUnavailableError",
-  {
-    method: Schema.String,
-    message: Schema.String,
-  }
+  { message: Schema.String }
 ) {}
 
 export class BackendInvalidOffsetsError extends Schema.TaggedError<BackendInvalidOffsetsError>()(
   "BackendInvalidOffsetsError",
-  {
-    method: Schema.String,
-    message: Schema.String,
-    cause: Schema.Defect(),
-  }
+  diagnostic
 ) {}
 
 export class BackendInvalidArgumentError extends Schema.TaggedError<BackendInvalidArgumentError>()(
   "BackendInvalidArgumentError",
-  {
-    method: Schema.String,
-    message: Schema.String,
-    cause: Schema.Defect(),
-  }
+  diagnostic
 ) {}
 
-/** The backend attempted the operation but encountered an I/O failure. */
 export class BackendIOError extends Schema.TaggedError<BackendIOError>()("BackendIOError", {
-  method: Schema.String,
-  message: Schema.String,
-  cause: Schema.Defect(),
+  ...diagnostic,
   diagnostics: IODiagnostics,
 }) {}
-
-/** Legacy validation failure for operations that have not migrated. */
-export class BackendValidationError extends Schema.TaggedError<BackendValidationError>()(
-  "BackendValidationError",
-  {
-    method: Schema.String,
-    message: Schema.String,
-  }
-) {}
 
 export class BackendBoundaryError extends Schema.TaggedError<BackendBoundaryError>()(
   "BackendBoundaryError",
   {
-    method: Schema.String,
+    ...failure,
     reason: Schema.Literals(["UnrecognizedFailure", "InvalidFailurePayload", "InvalidReply"]),
-    cause: Schema.Defect(),
   }
 ) {}
 
@@ -75,29 +54,48 @@ export const BackendError = Schema.Union([
 ]);
 export type BackendError = typeof BackendError.Type;
 
-const bindingFailureFields = {
-  version: Schema.Literal(1),
-  message: Schema.String,
-};
-
-export const BindingFailure = Schema.Union([
-  Schema.Struct({
-    ...bindingFailureFields,
-    code: Schema.Literal("InvalidOffsets"),
-  }),
-  Schema.Struct({
-    ...bindingFailureFields,
-    code: Schema.Literal("InvalidArgument"),
-  }),
-  Schema.Struct({
-    ...bindingFailureFields,
-    code: Schema.Literal("Io"),
-    details: Schema.Struct(ioDetails),
-  }),
+const wire = { version: Schema.Literal(1), message: Schema.String };
+const BindingFailure = Schema.Union([
+  Schema.Struct({ ...wire, code: Schema.Literal("InvalidOffsets") }),
+  Schema.Struct({ ...wire, code: Schema.Literal("InvalidArgument") }),
+  Schema.Struct({ ...wire, code: Schema.Literal("Io"), details: IODiagnostics }),
 ]);
 
 const isBackendError = Schema.is(BackendError);
-const decodeBindingFailure = Schema.decodeUnknownSync(BindingFailure);
+const decodeFailure = Schema.decodeUnknownSync(BindingFailure);
+
+/** Effect.try catch handler. Only inspect the foreign exception, never a producer's error. */
+export function backendError(cause: unknown, stage?: Stage): BackendError {
+  try {
+    if (isBackendError(cause)) return cause;
+    if (!Predicate.hasProperty(cause, "genotypeFailure")) {
+      return new BackendBoundaryError({ stage, cause, reason: "UnrecognizedFailure" });
+    }
+
+    const payload = decodeFailure(cause.genotypeFailure);
+    const fields = { stage, cause, message: payload.message };
+    return Match.value(payload).pipe(
+      Match.discriminatorsExhaustive("code")({
+        InvalidOffsets: () => new BackendInvalidOffsetsError(fields),
+        InvalidArgument: () => new BackendInvalidArgumentError(fields),
+        Io: ({ details }) => new BackendIOError({ ...fields, diagnostics: details }),
+      })
+    );
+  } catch {
+    // Even reading the metadata can fail (e.g. a throwing getter or a revoked proxy).
+    return new BackendBoundaryError({ stage, cause, reason: "InvalidFailurePayload" });
+  }
+}
+
+export const openError = (cause: unknown) => backendError(cause, "open");
+export const readError = (cause: unknown) => backendError(cause, "read");
+export const writeError = (cause: unknown) => backendError(cause, "write");
+export const finishError = (cause: unknown) => backendError(cause, "finish");
+
+export function invalidReply(cause: unknown, stage?: Stage) {
+  return new BackendBoundaryError({ stage, cause, reason: "InvalidReply" });
+}
+
 // A detached view reports length zero, just like valid empty output. The intrinsic
 // checks both the receiver and its storage without copying or traversing the bytes.
 export const BindingBytes = Schema.Uint8Array.check(
@@ -112,49 +110,9 @@ export const BindingBytes = Schema.Uint8Array.check(
 );
 const decodeBytes = Schema.decodeUnknownSync(BindingBytes);
 
-export const classifyBindingFailure = (
-  method: string,
-  cause: unknown
-): Effect.Effect<never, BackendError> => {
-  const inspectFailure = (): BackendError => {
-    if (isBackendError(cause)) return cause;
-
-    if (!Predicate.hasProperty(cause, "genotypeFailure")) {
-      return new BackendBoundaryError({ method, reason: "UnrecognizedFailure", cause });
-    }
-
-    const payload = decodeBindingFailure(cause.genotypeFailure);
-    return Match.value(payload).pipe(
-      Match.discriminatorsExhaustive("code")({
-        InvalidOffsets: ({ message }) => new BackendInvalidOffsetsError({ method, message, cause }),
-        InvalidArgument: ({ message }) =>
-          new BackendInvalidArgumentError({ method, message, cause }),
-        Io: ({ message, details }) => {
-          const diagnostics = IODiagnostics.cases.Reported.make(details);
-          return new BackendIOError({ method, message, cause, diagnostics });
-        },
-      })
-    );
-  };
-
-  const invalidPayload = () =>
-    new BackendBoundaryError({ method, reason: "InvalidFailurePayload", cause });
-
-  return Effect.try({
-    try: inspectFailure,
-    catch: invalidPayload,
-  }).pipe(Effect.flatMap(Effect.fail));
-};
-
-export const decodeEncodedBytesReply = (
-  method: string,
-  reply: unknown
-): Effect.Effect<Uint8Array, BackendBoundaryError> => {
-  const invalidReply = () =>
-    new BackendBoundaryError({ method, reason: "InvalidReply", cause: reply });
-
+export function decodeEncodedBytesReply(reply: unknown) {
   return Effect.try({
     try: () => decodeBytes(reply),
-    catch: invalidReply,
+    catch: () => invalidReply(reply, "finish"),
   });
-};
+}

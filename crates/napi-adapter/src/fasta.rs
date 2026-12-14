@@ -4,6 +4,8 @@ use genotype_engine as engine;
 use napi::bindgen_prelude::*;
 use napi_derive::napi;
 
+use crate::interop::{engine_error, finished_fasta_writer};
+
 #[napi(object)]
 pub struct FastaBatch {
     pub count: u32,
@@ -34,34 +36,30 @@ pub struct FastaReader {
     inner: engine::fasta::FastaReader,
 }
 
-#[allow(clippy::needless_pass_by_value)]
-fn engine_err(e: engine::EngineError) -> napi::Error {
-    napi::Error::from_reason(e.to_string())
-}
-
 #[napi]
 impl FastaReader {
     #[napi(factory)]
     #[allow(clippy::needless_pass_by_value)]
-    pub fn open(path: String) -> napi::Result<Self> {
-        let inner = engine::fasta::FastaReader::open_from_path(&path).map_err(engine_err)?;
+    pub fn open(env: Env, path: String) -> napi::Result<Self> {
+        let inner = engine::fasta::FastaReader::open_from_path(&path)
+            .map_err(|error| engine_error(env, error))?;
         Ok(Self { inner })
     }
 
     #[napi(factory)]
     #[allow(clippy::needless_pass_by_value)]
-    pub fn open_bytes(data: Buffer) -> napi::Result<Self> {
-        let inner =
-            engine::fasta::FastaReader::open_from_bytes(data.to_vec()).map_err(engine_err)?;
+    pub fn open_bytes(env: Env, data: Buffer) -> napi::Result<Self> {
+        let inner = engine::fasta::FastaReader::open_from_bytes(data.to_vec())
+            .map_err(|error| engine_error(env, error))?;
         Ok(Self { inner })
     }
 
     #[napi]
-    pub fn read_batch(&mut self, max_records: u32) -> napi::Result<Option<FastaBatch>> {
+    pub fn read_batch(&mut self, env: Env, max_records: u32) -> napi::Result<Option<FastaBatch>> {
         self.inner
             .read_batch(max_records)
             .map(|opt| opt.map(Into::into))
-            .map_err(engine_err)
+            .map_err(|error| engine_error(env, error))
     }
 }
 
@@ -74,9 +72,9 @@ pub struct FastaWriter {
 impl FastaWriter {
     #[napi(factory)]
     #[allow(clippy::needless_pass_by_value)]
-    pub fn open(path: String, compress: bool, line_width: u32) -> napi::Result<Self> {
+    pub fn open(env: Env, path: String, compress: bool, line_width: u32) -> napi::Result<Self> {
         let inner = engine::fasta::FastaWriter::open_to_path(&path, compress, line_width)
-            .map_err(engine_err)?;
+            .map_err(|error| engine_error(env, error))?;
         Ok(Self { inner: Some(inner) })
     }
 
@@ -93,6 +91,7 @@ impl FastaWriter {
     #[allow(clippy::too_many_arguments)]
     pub fn write_batch(
         &mut self,
+        env: Env,
         name_data: &[u8],
         name_offsets: &[u32],
         description_data: &[u8],
@@ -104,7 +103,8 @@ impl FastaWriter {
         let w = self
             .inner
             .as_mut()
-            .ok_or_else(|| napi::Error::from_reason("writer already finished"))?;
+            .ok_or_else(finished_fasta_writer)
+            .map_err(|error| engine_error(env, error))?;
         let batch = engine::fasta::FastaBatch {
             count,
             name_data: name_data.to_vec(),
@@ -114,17 +114,19 @@ impl FastaWriter {
             sequence_data: sequence_data.to_vec(),
             sequence_offsets: sequence_offsets.to_vec(),
         };
-        w.write_batch(&batch).map_err(engine_err)
+        w.write_batch(&batch)
+            .map_err(|error| engine_error(env, error))
     }
 
     #[napi]
-    pub fn finish(&mut self) -> napi::Result<Option<Buffer>> {
+    pub fn finish(&mut self, env: Env) -> napi::Result<Option<Buffer>> {
         let w = self
             .inner
             .take()
-            .ok_or_else(|| napi::Error::from_reason("writer already finished"))?;
+            .ok_or_else(finished_fasta_writer)
+            .map_err(|error| engine_error(env, error))?;
         w.finish()
             .map(|opt| opt.map(Into::into))
-            .map_err(engine_err)
+            .map_err(|error| engine_error(env, error))
     }
 }

@@ -9,11 +9,13 @@
 import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { Result } from "effect";
 import { beforeEach, describe, expect, test, vi } from "vitest";
 import * as backend from "@genotype-ts/core/backend/service";
 import { GenotypeString } from "@genotype-ts/core/genotype-string";
 import { createFastaRecord, createFastqRecord } from "@genotype-ts/core/constructors";
-import { packFastqBatch, packFastqBatches } from "@genotype-ts/core/formats/fastq/batch";
+import { packFastqBatches } from "@genotype-ts/core/formats/fastq/batch";
+import { FastqPacking } from "../../src/internal/fastq-packing";
 import { SortProcessor } from "@genotype-ts/core/operations/sort";
 import { seqops } from "@genotype-ts/core/operations";
 import type { AbstractSequence, FastqSequence } from "@genotype-ts/core/types";
@@ -35,6 +37,13 @@ function createSequence(id: string, sequence: string): AbstractSequence {
 
 function createFastq(id: string, sequence: string, quality: string): FastqSequence {
   return createFastqRecord({ id, sequence, quality, qualityEncoding: "phred33" });
+}
+
+function packRow(record: FastqSequence) {
+  const packing = new FastqPacking({ maxRecords: 1, targetBytes: 1024 });
+  const [batch] = Result.getOrThrow(packing.push(record));
+  if (!batch) throw new Error("Expected a single-row batch");
+  return batch;
 }
 
 describe("SortProcessor", () => {
@@ -88,7 +97,7 @@ describe("SortProcessor", () => {
           ["high", "I"],
           ["low", "!"],
         ] as const) {
-          await sorter.pushBatch(packFastqBatch([createFastq(id, sequence, score.repeat(256))]));
+          await sorter.pushBatch(packRow(createFastq(id, sequence, score.repeat(256))));
         }
         const files = await readdir(tempDir);
         expect(files).toHaveLength(2);
@@ -112,7 +121,7 @@ describe("SortProcessor", () => {
         tempDir,
         ...options,
       });
-      const read = packFastqBatch([createFastq("p", sequence, "!".repeat(sequence.length))]);
+      const read = packRow(createFastq("p", sequence, "!".repeat(sequence.length)));
       try {
         await sorter.pushBatch({
           pairIdData: read.nameData,
@@ -229,7 +238,7 @@ describe("SortProcessor", () => {
       "enforces input and output phases without poisoning the sorter (%s)",
       async (mode) => {
         const sorter = await backend.createFastqSequenceSorter({ order: "asc", mode });
-        const batch = packFastqBatch([createFastq("read", "A", "I")]);
+        const batch = packRow(createFastq("read", "A", "I"));
         try {
           await expect(sorter.readBatch(1)).rejects.toThrow(/lifecycle/);
           await sorter.pushBatch(batch);
@@ -270,7 +279,7 @@ describe("SortProcessor", () => {
         try {
           for (let i = 0; i < 132; i++) {
             const [sequence, quality] = fixture[i % 4]!;
-            await sorter.pushBatch(packFastqBatch([createFastq(`row-${i}`, sequence, quality)]));
+            await sorter.pushBatch(packRow(createFastq(`row-${i}`, sequence, quality)));
           }
           // Spillover v1's default final fan-in is 128. Witness more runs before finishing.
           expect((await readdir(dir)).length).toBeGreaterThan(128);
@@ -393,15 +402,15 @@ describe("SortProcessor", () => {
           ["repeat", "first", "A"],
         ] as const) {
           await sorter.pushBatch(
-            packFastqBatch([
+            packRow(
               createFastqRecord({
                 id,
                 description,
                 sequence,
                 quality: "I",
                 qualityEncoding: "phred33",
-              }),
-            ])
+              })
+            )
           );
         }
         await sorter.finishInput();
@@ -431,8 +440,8 @@ describe("SortProcessor", () => {
         length: 1,
       };
       try {
-        await sorter.pushBatch(packFastqBatch([lower]));
-        await sorter.pushBatch(packFastqBatch([createFastq("upper", "C", "!")]));
+        await sorter.pushBatch(packRow(lower));
+        await sorter.pushBatch(packRow(createFastq("upper", "C", "!")));
         await sorter.finishInput();
 
         const first = await sorter.readBatch(1);
@@ -488,7 +497,8 @@ describe("SortProcessor", () => {
         createFastq("large", "A".repeat(64), "I".repeat(64)),
       ]);
       const sizes = [];
-      for await (const batch of packFastqBatches(rows, 55, 8192)) {
+      for await (const packed of packFastqBatches(rows, 55, 8192)) {
+        const batch = Result.getOrThrow(packed);
         sizes.push([batch.count, batch.nameData.length, batch.sequenceData.length]);
       }
       // Two short rows would need 56 bytes including the four initial offsets.
@@ -506,8 +516,8 @@ describe("SortProcessor", () => {
         memoryBudget: 1,
         tempDir: dir,
       });
-      const valid = packFastqBatch([createFastq("valid", "C", "I")]);
-      const batch = packFastqBatch([createFastq("record", "A", "I")]);
+      const valid = packRow(createFastq("valid", "C", "I"));
+      const batch = packRow(createFastq("record", "A", "I"));
       batch.sequenceOffsets[1] = 2;
       try {
         await sorter.pushBatch(valid);
@@ -532,7 +542,7 @@ describe("SortProcessor", () => {
         memoryBudget: 1,
         tempDir: join(dir, "missing"),
       });
-      const batch = packFastqBatch([createFastq("record", "A", "I")]);
+      const batch = packRow(createFastq("record", "A", "I"));
       try {
         const spill = async () => {
           await sorter.pushBatch(batch);

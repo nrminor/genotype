@@ -27,13 +27,7 @@ import { BackendService, type NativeAddonLoadError, type NativeAddonNotFoundErro
 import type { WasmInitializationError } from "./wasm";
 import { RuntimeEnvLayer } from "@genotype-ts/core/io/layers";
 
-export {
-  BackendError,
-  BackendService,
-  BackendUnavailableError,
-  BackendIOError,
-  BackendValidationError,
-} from "./common";
+export { BackendError, BackendService, BackendUnavailableError, BackendIOError } from "./common";
 
 export const backendLayer: Layer.Layer<
   BackendService,
@@ -222,14 +216,6 @@ export const createAlignmentReaderFromPath = (path: string) =>
 /** Open an alignment reader from in-memory bytes. */
 export const createAlignmentReaderFromBytes = (bytes: Uint8Array) =>
   backendRuntime.runPromise(BackendService.use((b) => b.createAlignmentReaderFromBytes(bytes)));
-
-/** Open a FASTQ reader from a file path. */
-export const createFastqReaderFromPath = (path: string) =>
-  backendRuntime.runPromise(BackendService.use((b) => b.createFastqReaderFromPath(path)));
-
-/** Open a FASTQ reader from in-memory bytes. */
-export const createFastqReaderFromBytes = (bytes: Uint8Array) =>
-  backendRuntime.runPromise(BackendService.use((b) => b.createFastqReaderFromBytes(bytes)));
 
 /** Open a FASTA reader from a file path. */
 export const createFastaReaderFromPath = (path: string) =>

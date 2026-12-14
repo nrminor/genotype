@@ -1,53 +1,53 @@
-import { Effect, identity, Predicate, Result, Schema, Stream } from "effect";
+import { Effect, Predicate, Result, Schema, Stream } from "effect";
 import { BatchLimits, FastqWriteOptions } from "../backend/common";
 import type { TransformResult } from "../backend/kernel-types";
 import type { FastqBatch } from "../backend/types";
 import {
-  BackendBoundaryError,
   BackendInvalidArgumentError,
   BackendInvalidOffsetsError,
   BindingBytes,
-  classifyBindingFailure,
+  invalidReply,
+  type Stage,
+  writeError,
 } from "./backend-errors";
 import { FastqData, FastqLayout, PackedFastq, offsetIssue } from "./fastq-batch";
+import { PairedReadMergeOptions, TranslateBatchOptions } from "./kernel-options";
 
-/** Only a single synchronous binding call crosses this exception boundary. */
-export function callBinding<A>(method: string, invoke: () => A, valid?: (reply: A) => boolean) {
-  const call = Effect.try({ try: invoke, catch: identity }).pipe(
-    Effect.catch((cause) => classifyBindingFailure(method, cause))
+/** Inspect a successful reply separately from the exception that a binding can throw. */
+export function checkReply<A>(raw: A, valid: (reply: A) => boolean, stage?: Stage) {
+  const reject = () => invalidReply(raw, stage);
+  return Effect.try({ try: () => valid(raw), catch: reject }).pipe(
+    Effect.flatMap((ok) => (ok ? Effect.succeed(raw) : Effect.fail(reject())))
   );
-  if (!valid) return call;
-  const check = (raw: A) => {
-    const reject = () => invalidReply(method, raw);
-    return Effect.try({ try: () => valid(raw), catch: reject }).pipe(
-      Effect.flatMap((ok) => (ok ? Effect.succeed(raw) : Effect.fail(reject())))
+}
+
+function invalidArgument(cause: unknown, stage?: Stage, message = "Invalid argument") {
+  return new BackendInvalidArgumentError({ stage, message, cause });
+}
+
+function argument<A>(schema: Schema.Decoder<A>, stage?: Stage) {
+  const decode = Schema.decodeUnknownEffect(schema);
+  return (value: unknown) =>
+    Effect.suspend(() => decode(value)).pipe(
+      Effect.mapError((issue) => invalidArgument(issue, stage, issue.message)),
+      // An accessor on foreign input can throw before Schema produces an issue.
+      Effect.catchDefect((cause) => Effect.fail(invalidArgument(cause, stage)))
     );
-  };
-  return call.pipe(Effect.flatMap(check));
 }
 
-function invalidArgument(method: string, cause: unknown) {
-  const message = Predicate.isError(cause) ? cause.message : "Invalid argument";
-  return new BackendInvalidArgumentError({ method, message, cause });
-}
-
-function argument<A>(schema: Schema.Decoder<A>) {
-  const decode = Schema.decodeUnknownSync(schema);
-  return (method: string, value: unknown) =>
-    Effect.try({ try: () => decode(value), catch: (cause) => invalidArgument(method, cause) });
-}
-
-export const readLimits = argument(BatchLimits);
-export const writeOptions = argument(FastqWriteOptions);
-export const inputBytes = argument(BindingBytes);
-export const filePath = argument(Schema.String);
+export const readLimits = argument(BatchLimits, "open");
+export const writeOptions = argument(FastqWriteOptions, "open");
+export const inputBytes = argument(BindingBytes, "open");
+export const filePath = argument(Schema.String, "open");
+export const translateOptions = argument(TranslateBatchOptions);
+export const mergeOptions = argument(PairedReadMergeOptions);
+const transformInput = argument(BindingBytes);
 
 const decodeBatch = Schema.decodeUnknownResult(PackedFastq);
 const validData = Schema.is(FastqData);
 const validLayout = Schema.is(FastqLayout);
 
 function writeBatchInput(batch: FastqBatch) {
-  const method = "writeBatch";
   const inspect = (): Result.Result<
     FastqBatch,
     BackendInvalidArgumentError | BackendInvalidOffsetsError
@@ -55,10 +55,13 @@ function writeBatchInput(batch: FastqBatch) {
     const decoded = decodeBatch(batch);
     if (Result.isSuccess(decoded)) return Result.succeed(decoded.success);
     const cause = decoded.failure;
-    if (!validData(batch) || validLayout(batch)) return Result.fail(invalidArgument(method, cause));
-    return Result.fail(new BackendInvalidOffsetsError({ method, message: cause.message, cause }));
+    if (!validData(batch) || validLayout(batch))
+      return Result.fail(invalidArgument(cause, "write", cause.message));
+    return Result.fail(
+      new BackendInvalidOffsetsError({ stage: "write", message: cause.message, cause })
+    );
   };
-  return Effect.try({ try: inspect, catch: (cause) => invalidArgument(method, cause) }).pipe(
+  return Effect.try({ try: inspect, catch: (cause) => invalidArgument(cause, "write") }).pipe(
     Effect.flatMap(Effect.fromResult)
   );
 }
@@ -69,13 +72,10 @@ export function writeBatches<E, R>(
 ) {
   const write = Effect.fnUntraced(function* (batch: FastqBatch) {
     const checked = yield* writeBatchInput(batch);
-    yield* callBinding("writeBatch", () => send(checked), Predicate.isUndefined);
+    const reply = yield* Effect.try({ try: () => send(checked), catch: writeError });
+    yield* checkReply(reply, Predicate.isUndefined, "write");
   });
   return Stream.runForEach(batches, write);
-}
-
-function invalidReply(method: string, cause: unknown) {
-  return new BackendBoundaryError({ method, reason: "InvalidReply", cause });
 }
 
 const decodeReaderBatch = Schema.decodeUnknownSync(PackedFastq);
@@ -92,7 +92,7 @@ export function readerReply(raw: unknown, extract: () => FastqBatch, limits: Bat
     }
     return batch;
   };
-  const reject = () => invalidReply("readBatch", raw);
+  const reject = () => invalidReply(raw, "read");
   return Effect.try({ try: decode, catch: reject }).pipe(
     Effect.flatMap((batch) => (batch ? Effect.succeed(batch) : Effect.fail(reject())))
   );
@@ -102,11 +102,9 @@ const isOffsets = Schema.is(Schema.instanceOf(Uint32Array));
 const isBytes = Schema.is(BindingBytes);
 
 export const checkTransform = Effect.fnUntraced(function* (data: Uint8Array, offsets: Uint32Array) {
-  const method = "transformBatch";
-  yield* inputBytes(method, data);
+  yield* transformInput(data);
   const reject = () =>
     new BackendInvalidOffsetsError({
-      method,
       message: "Expected contiguous offsets spanning the input",
       cause: offsets,
     });
@@ -127,7 +125,7 @@ export function transformReply(
     if (!isOffsets(offsets) || offsets.length !== expected.length) return;
     return offsets.every((offset, i) => offset === expected[i]) ? { data, offsets } : undefined;
   };
-  const reject = () => invalidReply("transformBatch", raw);
+  const reject = () => invalidReply(raw);
   return Effect.try({ try: decode, catch: reject }).pipe(
     Effect.flatMap((value) => (value ? Effect.succeed(value) : Effect.fail(reject())))
   );

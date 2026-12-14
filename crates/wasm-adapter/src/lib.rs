@@ -6,11 +6,12 @@
 
 #![allow(clippy::must_use_candidate, clippy::missing_errors_doc)]
 
-mod binding_error;
+mod interop;
 
-use binding_error::binding_error;
 use genotype_engine as engine;
 use wasm_bindgen::prelude::*;
+
+use crate::interop::{closed_fastq_writer, engine_error, finished_fasta_writer};
 
 #[wasm_bindgen(getter_with_clone)]
 pub struct TransformResult {
@@ -92,11 +93,6 @@ impl From<engine::metrics::SequenceMetricsResult> for SequenceMetricsResult {
     }
 }
 
-#[allow(clippy::needless_pass_by_value)]
-fn engine_err(e: engine::EngineError) -> JsError {
-    JsError::new(&e.to_string())
-}
-
 #[wasm_bindgen]
 pub fn grep_batch(
     sequences: &[u8],
@@ -105,7 +101,7 @@ pub fn grep_batch(
     max_edits: u32,
     case_insensitive: bool,
     search_both_strands: bool,
-) -> Result<Vec<u8>, JsError> {
+) -> Result<Vec<u8>, JsValue> {
     engine::grep_batch(
         sequences,
         offsets,
@@ -114,7 +110,7 @@ pub fn grep_batch(
         case_insensitive,
         search_both_strands,
     )
-    .map_err(engine_err)
+    .map_err(engine_error)
 }
 
 #[wasm_bindgen]
@@ -124,9 +120,9 @@ pub fn find_pattern_batch(
     pattern: &[u8],
     max_edits: u32,
     case_insensitive: bool,
-) -> Result<PatternSearchResult, JsError> {
+) -> Result<PatternSearchResult, JsValue> {
     let r = engine::find_pattern_batch(sequences, offsets, pattern, max_edits, case_insensitive)
-        .map_err(engine_err)?;
+        .map_err(engine_error)?;
     Ok(PatternSearchResult {
         starts: r.starts,
         ends: r.ends,
@@ -142,7 +138,7 @@ pub fn transform_batch(
     #[wasm_bindgen(unchecked_param_type = "string")] op: &JsValue,
 ) -> Result<TransformResult, JsValue> {
     let op = op.as_string().ok_or_else(|| {
-        binding_error(engine::EngineError::InvalidArgument(
+        engine_error(engine::EngineError::InvalidArgument(
             "transform op must be a string".into(),
         ))
     })?;
@@ -157,14 +153,14 @@ pub fn transform_batch(
         "UpperCase" => engine::TransformOp::UpperCase,
         "LowerCase" => engine::TransformOp::LowerCase,
         _ => {
-            return Err(binding_error(engine::EngineError::InvalidArgument(
-                format!("unknown transform op: {op}"),
-            )))
+            return Err(engine_error(engine::EngineError::InvalidArgument(format!(
+                "unknown transform op: {op}"
+            ))))
         }
     };
     engine::transform_batch(sequences, offsets, engine_op)
         .map(Into::into)
-        .map_err(binding_error)
+        .map_err(engine_error)
 }
 
 #[wasm_bindgen]
@@ -172,10 +168,10 @@ pub fn remove_gaps_batch(
     sequences: &[u8],
     offsets: &[u32],
     gap_chars: &str,
-) -> Result<TransformResult, JsError> {
+) -> Result<TransformResult, JsValue> {
     engine::remove_gaps_batch(sequences, offsets, gap_chars)
         .map(Into::into)
-        .map_err(engine_err)
+        .map_err(engine_error)
 }
 
 #[wasm_bindgen]
@@ -183,10 +179,10 @@ pub fn replace_ambiguous_batch(
     sequences: &[u8],
     offsets: &[u32],
     replacement: &str,
-) -> Result<TransformResult, JsError> {
+) -> Result<TransformResult, JsValue> {
     engine::replace_ambiguous_batch(sequences, offsets, replacement)
         .map(Into::into)
-        .map_err(engine_err)
+        .map_err(engine_error)
 }
 
 #[wasm_bindgen]
@@ -195,16 +191,16 @@ pub fn replace_invalid_batch(
     offsets: &[u32],
     mode: &str,
     replacement: &str,
-) -> Result<TransformResult, JsError> {
-    let engine_mode = parse_validation_mode(mode)?;
+) -> Result<TransformResult, JsValue> {
+    let engine_mode = parse_validation_mode(mode).map_err(engine_error)?;
     engine::replace_invalid_batch(sequences, offsets, engine_mode, replacement)
         .map(Into::into)
-        .map_err(engine_err)
+        .map_err(engine_error)
 }
 
 #[wasm_bindgen]
-pub fn classify_batch(sequences: &[u8], offsets: &[u32]) -> Result<ClassifyResult, JsError> {
-    let r = engine::classify_batch(sequences, offsets).map_err(engine_err)?;
+pub fn classify_batch(sequences: &[u8], offsets: &[u32]) -> Result<ClassifyResult, JsValue> {
+    let r = engine::classify_batch(sequences, offsets).map_err(engine_error)?;
     Ok(ClassifyResult { counts: r.counts })
 }
 
@@ -213,9 +209,9 @@ pub fn check_valid_batch(
     sequences: &[u8],
     offsets: &[u32],
     mode: &str,
-) -> Result<Vec<u8>, JsError> {
-    let engine_mode = parse_validation_mode(mode)?;
-    engine::check_valid_batch(sequences, offsets, engine_mode).map_err(engine_err)
+) -> Result<Vec<u8>, JsValue> {
+    let engine_mode = parse_validation_mode(mode).map_err(engine_error)?;
+    engine::check_valid_batch(sequences, offsets, engine_mode).map_err(engine_error)
 }
 
 #[wasm_bindgen]
@@ -223,8 +219,8 @@ pub fn quality_avg_batch(
     quality: &[u8],
     offsets: &[u32],
     ascii_offset: u8,
-) -> Result<Vec<f64>, JsError> {
-    engine::quality_avg_batch(quality, offsets, ascii_offset).map_err(engine_err)
+) -> Result<Vec<f64>, JsValue> {
+    engine::quality_avg_batch(quality, offsets, ascii_offset).map_err(engine_error)
 }
 
 #[wasm_bindgen]
@@ -236,7 +232,7 @@ pub fn quality_trim_batch(
     window_size: u32,
     trim_start: bool,
     trim_end: bool,
-) -> Result<Vec<u32>, JsError> {
+) -> Result<Vec<u32>, JsValue> {
     engine::quality_trim_batch(
         quality,
         offsets,
@@ -246,7 +242,7 @@ pub fn quality_trim_batch(
         trim_start,
         trim_end,
     )
-    .map_err(engine_err)
+    .map_err(engine_error)
 }
 
 #[wasm_bindgen]
@@ -255,10 +251,10 @@ pub fn quality_bin_batch(
     offsets: &[u32],
     boundaries: &[u8],
     representatives: &[u8],
-) -> Result<TransformResult, JsError> {
+) -> Result<TransformResult, JsValue> {
     engine::quality_bin_batch(quality, offsets, boundaries, representatives)
         .map(Into::into)
-        .map_err(engine_err)
+        .map_err(engine_error)
 }
 
 #[wasm_bindgen]
@@ -269,7 +265,7 @@ pub fn sequence_metrics_batch(
     qual_offsets: &[u32],
     metric_flags: u32,
     ascii_offset: u8,
-) -> Result<SequenceMetricsResult, JsError> {
+) -> Result<SequenceMetricsResult, JsValue> {
     engine::sequence_metrics_batch(
         sequences,
         seq_offsets,
@@ -279,7 +275,7 @@ pub fn sequence_metrics_batch(
         ascii_offset,
     )
     .map(Into::into)
-    .map_err(engine_err)
+    .map_err(engine_error)
 }
 
 #[wasm_bindgen]
@@ -298,7 +294,7 @@ pub fn translate_batch(
     remove_stop_codons: bool,
     stop_codon_char: &str,
     unknown_codon_char: &str,
-) -> Result<TransformResult, JsError> {
+) -> Result<TransformResult, JsValue> {
     let opts = engine::translate::TranslateOptions {
         frame_offset,
         reverse,
@@ -322,7 +318,7 @@ pub fn translate_batch(
         &opts,
     )
     .map(Into::into)
-    .map_err(engine_err)
+    .map_err(engine_error)
 }
 
 #[wasm_bindgen]
@@ -330,8 +326,8 @@ pub fn hash_batch(
     sequences: &[u8],
     offsets: &[u32],
     case_insensitive: bool,
-) -> Result<Vec<u8>, JsError> {
-    engine::hash_batch(sequences, offsets, case_insensitive).map_err(engine_err)
+) -> Result<Vec<u8>, JsValue> {
+    engine::hash_batch(sequences, offsets, case_insensitive).map_err(engine_error)
 }
 
 #[wasm_bindgen]
@@ -359,19 +355,19 @@ pub fn merge_paired_reads_batch(
     validate_overlap: bool,
     validation_preset: &str,
     correct_overlap: bool,
-) -> Result<PairedReadMergeResult, JsError> {
+) -> Result<PairedReadMergeResult, JsValue> {
     let options = engine::paired_merge::PairedReadMergeOptions {
         overlap_diff_max,
         min_overlap,
         diff_percent_max,
         min_comparisons,
-        overlap_tie_policy: parse_overlap_tie_policy(overlap_tie_policy)?,
-        merge_tie_policy: parse_merge_tie_policy(merge_tie_policy)?,
+        overlap_tie_policy: parse_overlap_tie_policy(overlap_tie_policy).map_err(engine_error)?,
+        merge_tie_policy: parse_merge_tie_policy(merge_tie_policy).map_err(engine_error)?,
         max_output_qual,
         quality_only,
         min_base_correction_delta_q,
         validate_overlap,
-        validation_preset: parse_validation_preset(validation_preset)?,
+        validation_preset: parse_validation_preset(validation_preset).map_err(engine_error)?,
         correct_overlap,
     };
 
@@ -389,17 +385,17 @@ pub fn merge_paired_reads_batch(
         options,
     )
     .map(Into::into)
-    .map_err(engine_err)
+    .map_err(engine_error)
 }
 
 fn parse_validation_preset(
     preset: &str,
-) -> Result<engine::paired_merge::PairedReadValidationPreset, JsError> {
+) -> Result<engine::paired_merge::PairedReadValidationPreset, engine::EngineError> {
     match preset {
         "Loose" => Ok(engine::paired_merge::PairedReadValidationPreset::Loose),
         "Normal" => Ok(engine::paired_merge::PairedReadValidationPreset::Normal),
         "Strict" => Ok(engine::paired_merge::PairedReadValidationPreset::Strict),
-        _ => Err(JsError::new(&format!(
+        _ => Err(engine::EngineError::InvalidArgument(format!(
             "unknown paired-read validation preset: {preset}"
         ))),
     }
@@ -407,12 +403,12 @@ fn parse_validation_preset(
 
 fn parse_overlap_tie_policy(
     policy: &str,
-) -> Result<engine::paired_merge::PairedReadOverlapTiePolicy, JsError> {
+) -> Result<engine::paired_merge::PairedReadOverlapTiePolicy, engine::EngineError> {
     match policy {
         "Reject" => Ok(engine::paired_merge::PairedReadOverlapTiePolicy::Reject),
         "PreferFromStart" => Ok(engine::paired_merge::PairedReadOverlapTiePolicy::PreferFromStart),
         "PreferFromEnd" => Ok(engine::paired_merge::PairedReadOverlapTiePolicy::PreferFromEnd),
-        _ => Err(JsError::new(&format!(
+        _ => Err(engine::EngineError::InvalidArgument(format!(
             "unknown overlap tie policy: {policy}"
         ))),
     }
@@ -420,7 +416,7 @@ fn parse_overlap_tie_policy(
 
 fn parse_merge_tie_policy(
     policy: &str,
-) -> Result<engine::paired_merge::PairedReadMergeTiePolicy, JsError> {
+) -> Result<engine::paired_merge::PairedReadMergeTiePolicy, engine::EngineError> {
     match policy {
         "PreferForward" => Ok(engine::paired_merge::PairedReadMergeTiePolicy::PreferForward),
         "PreferReverse" => Ok(engine::paired_merge::PairedReadMergeTiePolicy::PreferReverse),
@@ -431,18 +427,22 @@ fn parse_merge_tie_policy(
         "PreferInteriorBase" => {
             Ok(engine::paired_merge::PairedReadMergeTiePolicy::PreferInteriorBase)
         }
-        _ => Err(JsError::new(&format!("unknown merge tie policy: {policy}"))),
+        _ => Err(engine::EngineError::InvalidArgument(format!(
+            "unknown merge tie policy: {policy}"
+        ))),
     }
 }
 
-fn parse_validation_mode(mode: &str) -> Result<engine::ValidationMode, JsError> {
+fn parse_validation_mode(mode: &str) -> Result<engine::ValidationMode, engine::EngineError> {
     match mode {
         "StrictDna" => Ok(engine::ValidationMode::StrictDna),
         "NormalDna" => Ok(engine::ValidationMode::NormalDna),
         "StrictRna" => Ok(engine::ValidationMode::StrictRna),
         "NormalRna" => Ok(engine::ValidationMode::NormalRna),
         "Protein" => Ok(engine::ValidationMode::Protein),
-        _ => Err(JsError::new(&format!("unknown validation mode: {mode}"))),
+        _ => Err(engine::EngineError::InvalidArgument(format!(
+            "unknown validation mode: {mode}"
+        ))),
     }
 }
 
@@ -516,21 +516,21 @@ pub struct WasmAlignmentReader {
 #[wasm_bindgen]
 impl WasmAlignmentReader {
     #[wasm_bindgen(constructor)]
-    pub fn new(data: &[u8]) -> Result<WasmAlignmentReader, JsError> {
+    pub fn new(data: &[u8]) -> Result<WasmAlignmentReader, JsValue> {
         let inner = engine::alignment::AlignmentReader::open_from_bytes(data.to_vec())
-            .map_err(engine_err)?;
+            .map_err(engine_error)?;
         Ok(Self { inner })
     }
 
-    pub fn read_batch(&mut self, max_records: u32) -> Result<Option<WasmAlignmentBatch>, JsError> {
+    pub fn read_batch(&mut self, max_records: u32) -> Result<Option<WasmAlignmentBatch>, JsValue> {
         self.inner
             .read_batch(max_records)
             .map(|opt| opt.map(Into::into))
-            .map_err(engine_err)
+            .map_err(engine_error)
     }
 
-    pub fn header_text(&self) -> Result<String, JsError> {
-        self.inner.header_text().map_err(engine_err)
+    pub fn header_text(&self) -> Result<String, JsValue> {
+        self.inner.header_text().map_err(engine_error)
     }
 
     pub fn reference_sequences(&self) -> Vec<WasmReferenceSequenceInfo> {
@@ -600,21 +600,22 @@ impl WasmFastqSequenceSorter {
         dedup: Option<String>,
         by: &str,
         quality_encoding: &str,
-    ) -> Result<WasmFastqSequenceSorter, JsError> {
+    ) -> Result<WasmFastqSequenceSorter, JsValue> {
         let dedup = dedup
             .as_deref()
             .map(engine::sequence_sort::DedupBy::parse)
             .transpose()
-            .map_err(engine_err)?;
+            .map_err(engine_error)?;
         let format = if fasta {
             engine::sequence_sort::SortFormat::Fasta
         } else {
             engine::sequence_sort::SortFormat::Fastq
         };
-        let by = engine::sequence_sort::SortBy::parse(by, quality_encoding).map_err(engine_err)?;
+        let by =
+            engine::sequence_sort::SortBy::parse(by, quality_encoding).map_err(engine_error)?;
         Ok(Self {
             inner: engine::sequence_sort::MemorySequenceSorter::new(format, by, descending, dedup)
-                .map_err(engine_err)?,
+                .map_err(engine_error)?,
         })
     }
 
@@ -633,7 +634,7 @@ impl WasmFastqSequenceSorter {
         quality_data: Vec<u8>,
         quality_offsets: Vec<u32>,
         count: u32,
-    ) -> Result<(), JsError> {
+    ) -> Result<(), JsValue> {
         self.inner
             .push_batch(engine::fastq::FastqBatch {
                 count,
@@ -646,18 +647,18 @@ impl WasmFastqSequenceSorter {
                 quality_data,
                 quality_offsets,
             })
-            .map_err(engine_err)
+            .map_err(engine_error)
     }
 
-    pub fn finish_input(&mut self) -> Result<(), JsError> {
-        self.inner.finish_input().map_err(engine_err)
+    pub fn finish_input(&mut self) -> Result<(), JsValue> {
+        self.inner.finish_input().map_err(engine_error)
     }
 
-    pub fn read_batch(&mut self, max_records: u32) -> Result<Option<WasmFastqBatch>, JsError> {
+    pub fn read_batch(&mut self, max_records: u32) -> Result<Option<WasmFastqBatch>, JsValue> {
         self.inner
             .read_batch(max_records)
             .map(|batch| batch.map(Into::into))
-            .map_err(engine_err)
+            .map_err(engine_error)
     }
 }
 
@@ -747,7 +748,7 @@ impl WasmPairedSequenceSorter {
         r2_quality_data: Vec<u8>,
         r2_quality_offsets: Vec<u32>,
         count: u32,
-    ) -> Result<(), JsError> {
+    ) -> Result<(), JsValue> {
         self.inner
             .push_batch(engine::sequence_sort::PairBatch {
                 pair_id_data,
@@ -781,16 +782,16 @@ impl WasmPairedSequenceSorter {
                     quality_offsets: r2_quality_offsets,
                 },
             })
-            .map_err(engine_err)
+            .map_err(engine_error)
     }
-    pub fn finish_input(&mut self) -> Result<(), JsError> {
-        self.inner.finish_input().map_err(engine_err)
+    pub fn finish_input(&mut self) -> Result<(), JsValue> {
+        self.inner.finish_input().map_err(engine_error)
     }
-    pub fn read_batch(&mut self, limit: u32) -> Result<Option<WasmPairBatch>, JsError> {
+    pub fn read_batch(&mut self, limit: u32) -> Result<Option<WasmPairBatch>, JsValue> {
         self.inner
             .read_batch(limit as usize)
             .map(|v| v.map(Into::into))
-            .map_err(engine_err)
+            .map_err(engine_error)
     }
     pub fn close(&mut self) {
         self.inner.close();
@@ -807,7 +808,7 @@ impl WasmFastqReader {
     #[wasm_bindgen(constructor)]
     pub fn new(data: &[u8]) -> Result<WasmFastqReader, JsValue> {
         let inner =
-            engine::fastq::FastqReader::open_from_bytes(data.to_vec()).map_err(binding_error)?;
+            engine::fastq::FastqReader::open_from_bytes(data.to_vec()).map_err(engine_error)?;
         Ok(Self { inner })
     }
 
@@ -817,12 +818,11 @@ impl WasmFastqReader {
         target_bytes: f64,
     ) -> Result<Option<WasmFastqBatch>, JsValue> {
         let (max_records, target_bytes) =
-            engine::fastq::checked_batch_limits(max_records, target_bytes)
-                .map_err(binding_error)?;
+            engine::fastq::checked_batch_limits(max_records, target_bytes).map_err(engine_error)?;
         self.inner
             .read_batch(max_records, target_bytes)
             .map(|opt| opt.map(Into::into))
-            .map_err(binding_error)
+            .map_err(engine_error)
     }
 }
 
@@ -865,17 +865,17 @@ pub struct WasmFastaReader {
 #[wasm_bindgen]
 impl WasmFastaReader {
     #[wasm_bindgen(constructor)]
-    pub fn new(data: &[u8]) -> Result<WasmFastaReader, JsError> {
+    pub fn new(data: &[u8]) -> Result<WasmFastaReader, JsValue> {
         let inner =
-            engine::fasta::FastaReader::open_from_bytes(data.to_vec()).map_err(engine_err)?;
+            engine::fasta::FastaReader::open_from_bytes(data.to_vec()).map_err(engine_error)?;
         Ok(Self { inner })
     }
 
-    pub fn read_batch(&mut self, max_records: u32) -> Result<Option<WasmFastaBatch>, JsError> {
+    pub fn read_batch(&mut self, max_records: u32) -> Result<Option<WasmFastaBatch>, JsValue> {
         self.inner
             .read_batch(max_records)
             .map(|opt| opt.map(Into::into))
-            .map_err(engine_err)
+            .map_err(engine_error)
     }
 }
 
@@ -906,8 +906,12 @@ impl WasmFastqWriter {
         quality_offsets: &[u32],
         count: f64,
     ) -> Result<(), JsValue> {
-        let w = self.inner.as_mut().ok_or_else(closed_fastq_writer)?;
-        let count = engine::fastq::checked_batch_count(count).map_err(binding_error)?;
+        let w = self
+            .inner
+            .as_mut()
+            .ok_or_else(closed_fastq_writer)
+            .map_err(engine_error)?;
+        let count = engine::fastq::checked_batch_count(count).map_err(engine_error)?;
         let batch = engine::fastq::FastqBatchRef {
             count,
             name: (name_data, name_offsets),
@@ -915,19 +919,17 @@ impl WasmFastqWriter {
             sequence: (sequence_data, sequence_offsets),
             quality: (quality_data, quality_offsets),
         };
-        w.write_batch_ref(&batch).map_err(binding_error)
+        w.write_batch_ref(&batch).map_err(engine_error)
     }
 
     pub fn finish(&mut self) -> Result<Option<Vec<u8>>, JsValue> {
-        let w = self.inner.take().ok_or_else(closed_fastq_writer)?;
-        w.finish().map_err(binding_error)
+        let w = self
+            .inner
+            .take()
+            .ok_or_else(closed_fastq_writer)
+            .map_err(engine_error)?;
+        w.finish().map_err(engine_error)
     }
-}
-
-fn closed_fastq_writer() -> JsValue {
-    binding_error(engine::EngineError::InvalidArgument(
-        "writer already finished".into(),
-    ))
 }
 
 #[wasm_bindgen]
@@ -956,11 +958,12 @@ impl WasmFastaWriter {
         sequence_data: &[u8],
         sequence_offsets: Vec<u32>,
         count: u32,
-    ) -> Result<(), JsError> {
+    ) -> Result<(), JsValue> {
         let w = self
             .inner
             .as_mut()
-            .ok_or_else(|| JsError::new("writer already finished"))?;
+            .ok_or_else(finished_fasta_writer)
+            .map_err(engine_error)?;
         let batch = engine::fasta::FastaBatch {
             count,
             name_data: name_data.to_vec(),
@@ -970,14 +973,15 @@ impl WasmFastaWriter {
             sequence_data: sequence_data.to_vec(),
             sequence_offsets,
         };
-        w.write_batch(&batch).map_err(engine_err)
+        w.write_batch(&batch).map_err(engine_error)
     }
 
-    pub fn finish(&mut self) -> Result<Option<Vec<u8>>, JsError> {
+    pub fn finish(&mut self) -> Result<Option<Vec<u8>>, JsValue> {
         let w = self
             .inner
             .take()
-            .ok_or_else(|| JsError::new("writer already finished"))?;
-        w.finish().map_err(engine_err)
+            .ok_or_else(finished_fasta_writer)
+            .map_err(engine_error)?;
+        w.finish().map_err(engine_error)
     }
 }

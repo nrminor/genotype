@@ -1,8 +1,7 @@
 import {
-  Array as Arr,
+  Array,
   Cause,
   Effect,
-  identity,
   Match,
   Option,
   Predicate,
@@ -58,9 +57,6 @@ class PackedColumn {
   }
 
   append(field: Uint8Array) {
-    if (!this.fits(field)) {
-      throw new RangeError("FASTQ batch field exceeds u32 offsets");
-    }
     const end = this.length + field.length;
     if (end > this.storage.length) {
       const capacity = Math.min(maxColumnBytes, Math.max(end, this.storage.length * 2));
@@ -98,9 +94,6 @@ class BatchColumns {
   }
 
   append([name, description, sequence, quality]: FastqFields) {
-    if (this.count >= maxRecords) {
-      throw new RangeError("FASTQ batch record count exceeds u32 offsets");
-    }
     this.name.append(name);
     this.description.append(description);
     this.sequence.append(sequence);
@@ -122,18 +115,15 @@ class BatchColumns {
   }
 }
 
-export function packFastqBatch(sequences: readonly FastqSequence[]): FastqBatch {
-  const columns = new BatchColumns();
-  for (const record of sequences) columns.append(encodeFields(record));
-  return columns.finish();
-}
-
 const isRangeError = Schema.is(Schema.instanceOf(RangeError));
 
+function packingError(message: string): Schema.SchemaError {
+  return new Schema.SchemaError(new SchemaIssue.InvalidValue({ message }));
+}
+
 function packingRangeError(cause: unknown): Schema.SchemaError {
-  if (!isRangeError(cause)) throw cause;
-  const issue = new SchemaIssue.InvalidValue({ message: cause.message });
-  return new Schema.SchemaError(issue);
+  if (isRangeError(cause)) return packingError(cause.message);
+  throw cause;
 }
 
 const noBatches = Result.succeed<readonly FastqBatch[]>([]);
@@ -164,11 +154,17 @@ export class FastqPacking {
 
   private add(fields: FastqFields) {
     const rowBytes = fields.reduce((sum, field) => sum + field.length, offsetBytes);
+    if (rowBytes > maxColumnBytes && fields.some((field) => field.length > maxColumnBytes)) {
+      return Result.fail(packingError("FASTQ batch field exceeds u32 offsets"));
+    }
     const nextBytes = this.bytes + rowBytes;
     const columnFull = nextBytes > maxColumnBytes && !this.columns.fits(fields);
     let before: FastqBatch | undefined;
     if (this.columns.count > 0 && (nextBytes > this.limits.targetBytes || columnFull)) {
       before = this.flush();
+    }
+    if (this.columns.count >= maxRecords) {
+      return Result.fail(packingError("FASTQ batch record count exceeds u32 offsets"));
     }
     this.columns.append(fields);
     this.bytes += rowBytes;
@@ -195,18 +191,22 @@ function packWriterRecord(packing: FastqPacking, record: FastqSequence) {
 }
 
 export async function* packWriterInput(
-  next: () => Promise<IteratorResult<FastqSequence>>,
+  input: AsyncIterator<FastqSequence>,
   signal: AbortSignal,
-  limits: BatchLimits
-): AsyncGenerator<FastqBatch> {
+  limits: BatchLimits,
+  onDrained: () => void
+): AsyncGenerator<Array.NonEmptyReadonlyArray<FastqBatch>, Schema.SchemaError | undefined> {
   const packing = new FastqPacking(limits);
   while (!signal.aborted) {
-    const item = await next();
-    if (signal.aborted) return;
-    const batches = item.done ? packing.finish() : packWriterRecord(packing, item.value);
-    for (const batch of Result.getOrThrowWith(batches, identity)) yield batch;
-    if (item.done) return;
+    const item = await input.next();
+    if (item.done) onDrained();
+    if (signal.aborted) break;
+    const packed = item.done ? packing.finish() : packWriterRecord(packing, item.value);
+    if (Result.isFailure(packed)) return packed.failure;
+    if (Array.isReadonlyArrayNonEmpty(packed.success)) yield packed.success;
+    if (item.done) break;
   }
+  return undefined;
 }
 
 /** Stop processing a source chunk as soon as a transition emits output. */
@@ -220,7 +220,7 @@ export function packFastqBatchStream<E, R>(
       Effect.map(Option.some),
       Pull.catchDone(() => Effect.succeed(Option.none()))
     );
-    let current = Arr.empty<FastqSequence>()[Symbol.iterator]();
+    let current = Array.empty<FastqSequence>()[Symbol.iterator]();
     let done = false;
 
     const nextBatch = Effect.gen(function* () {
@@ -237,7 +237,7 @@ export function packFastqBatchStream<E, R>(
         }
         const packed = item.done ? packing.finish() : packWriterRecord(packing, item.value);
         if (Result.isFailure(packed)) return yield* Effect.fail(packed.failure);
-        if (Arr.isReadonlyArrayNonEmpty(packed.success)) return packed.success;
+        if (Array.isReadonlyArrayNonEmpty(packed.success)) return packed.success;
       }
       return yield* Cause.done();
     });

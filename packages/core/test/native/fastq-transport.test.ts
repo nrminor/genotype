@@ -1,3 +1,4 @@
+import { readFile } from "node:fs/promises";
 import { Effect, Schema, Stream } from "effect";
 import { expect, test, vi } from "vitest";
 import { BackendService, BackendUnavailableError } from "@genotype-ts/core/backend/common";
@@ -7,6 +8,8 @@ import {
   BackendInvalidOffsetsError,
 } from "../../src/internal/backend-errors";
 import { backendLayer } from "@genotype-ts/core/backend/service";
+import type { NativeKernel } from "@genotype-ts/core/backend/node-native";
+import { makeWasmLayer } from "@genotype-ts/core/backend/wasm";
 import { TransformOp } from "@genotype-ts/core/backend/kernel-types";
 import type { FastqBatch } from "@genotype-ts/core/backend/types";
 import { requireNativeKernel, testNative } from "./harness";
@@ -14,6 +17,134 @@ import { requireNativeKernel, testNative } from "./harness";
 const bytes = new TextEncoder().encode("@a\nA\n+\n!\n@b\nTC\n+\n##\n@c\n\n+\n\n");
 const limits = { maxRecords: 2, targetBytes: 1024 };
 const options = { compress: false };
+
+const wasm = makeWasmLayer(() =>
+  readFile(new URL("../../../../crates/wasm-adapter/pkg/genotype_wasm_bg.wasm", import.meta.url))
+);
+
+const implementations = [
+  { name: "host", layer: backendLayer },
+  { name: "WASM", layer: wasm },
+];
+
+test.each(implementations)(
+  "$name stateless calls retain structured errors without operation labels",
+  async ({ layer }) => {
+    const program = Effect.gen(function* () {
+      const backend = yield* BackendService;
+      const malformed = Uint32Array.of(0, bytes.length + 1);
+      const offsets = yield* Effect.flip(backend.classifyBatch(bytes, malformed));
+      if (!Schema.is(BackendInvalidOffsetsError)(offsets)) throw offsets;
+      expect(offsets.cause).toBeInstanceOf(Error);
+      expect(offsets).not.toHaveProperty("method");
+      expect(offsets.stage).toBeUndefined();
+
+      const valid = Uint32Array.of(0, bytes.length);
+      const empty = new Uint8Array();
+      const invalid = yield* Effect.flip(backend.qualityBinBatch(bytes, valid, empty, empty));
+      if (!Schema.is(BackendInvalidArgumentError)(invalid)) throw invalid;
+      expect(invalid.cause).toBeInstanceOf(Error);
+      expect(invalid.stage).toBeUndefined();
+
+      // @ts-expect-error Invalid enum values can arrive at both JavaScript bindings.
+      const mode = yield* Effect.flip(backend.checkValidBatch(bytes, valid, "not a mode"));
+      expect(mode).toBeInstanceOf(BackendInvalidArgumentError);
+    });
+    await Effect.runPromise(program.pipe(Effect.provide(layer)));
+  }
+);
+
+test.each(implementations)(
+  "$name rejects incomplete or narrowing options before FFI",
+  async ({ layer }) => {
+    const program = Effect.gen(function* () {
+      const backend = yield* BackendService;
+      const lut = new Uint8Array(4096);
+      const offsets = Uint32Array.of(0, bytes.length);
+      const missingReverse = {
+        frameOffset: 0,
+        convertStartCodons: false,
+        allowAlternativeStarts: false,
+        trimAtFirstStop: false,
+        removeStopCodons: false,
+        stopCodonChar: "*",
+        unknownCodonChar: "X",
+      };
+      const narrowing = { ...missingReverse, reverse: false, frameOffset: 256 };
+      for (const input of [missingReverse, narrowing, null]) {
+        // @ts-expect-error JavaScript can omit required flags or pass null.
+        const translate = backend.translateBatch(bytes, offsets, lut, lut, lut, input);
+        const error = yield* Effect.flip(translate);
+        if (!Schema.is(BackendInvalidArgumentError)(error)) throw error;
+        expect(Schema.isSchemaError(error.cause)).toBe(true);
+      }
+      const merge = backend.mergePairedReadsBatch(
+        bytes,
+        offsets,
+        bytes,
+        offsets,
+        bytes,
+        offsets,
+        bytes,
+        offsets,
+        bytes,
+        offsets,
+        // @ts-expect-error A null options argument must not reach the host.
+        null
+      );
+      const error = yield* Effect.flip(merge);
+      if (!Schema.is(BackendInvalidArgumentError)(error)) throw error;
+      expect(Schema.isSchemaError(error.cause)).toBe(true);
+    });
+    await Effect.runPromise(program.pipe(Effect.provide(layer)));
+  }
+);
+
+test("a throwing configuration getter cannot turn an invalid argument into a defect", async () => {
+  const revoked = Proxy.revocable({}, {});
+  revoked.revoke();
+  const unreadable = {
+    get compress(): boolean {
+      throw revoked.proxy;
+    },
+  };
+  const program = BackendService.use((backend) =>
+    backend.encodeFastqBatches(Stream.die("must not pull"), unreadable)
+  );
+  const error = await Effect.runPromise(program.pipe(Effect.flip, Effect.provide(backendLayer)));
+  if (!Schema.is(BackendInvalidArgumentError)(error)) throw error;
+  expect(error.stage).toBe("open");
+  expect(error.cause === revoked.proxy).toBe(true);
+});
+
+testNative("incomplete native owners are disposed before reading or pulling input", async () => {
+  const addon: NativeKernel & { FastqReader?: unknown; FastqWriter?: unknown } =
+    requireNativeKernel();
+  const { FastqReader, FastqWriter } = addon;
+  const reader = { dispose: vi.fn() };
+  const writer = { dispose: vi.fn(), writeBatch: vi.fn() };
+  addon.FastqReader = { openBytes: () => reader };
+  addon.FastqWriter = { openBytes: () => writer };
+
+  const program = Effect.gen(function* () {
+    const backend = yield* BackendService;
+    const read = backend.readFastqBatchesFromBytes(bytes, limits);
+    const rejected = yield* Effect.flip(Stream.runDrain(read));
+    expect(rejected).toMatchObject({ stage: "open", reason: "InvalidReply", cause: reader });
+    expect(reader.dispose).toHaveBeenCalledOnce();
+
+    const write = backend.encodeFastqBatches(Stream.die("must not pull"), options);
+    const failed = yield* Effect.flip(write);
+    expect(failed).toMatchObject({ stage: "open", reason: "InvalidReply", cause: writer });
+    expect(writer.dispose).toHaveBeenCalledOnce();
+  });
+  try {
+    await Effect.runPromise(program.pipe(Effect.provide(backendLayer)));
+  } finally {
+    addon.FastqReader = FastqReader;
+    addon.FastqWriter = FastqWriter;
+  }
+});
 
 testNative("native transform replies cannot silently narrow invalid offsets", async () => {
   const raw = { data: Buffer.from("A"), offsets: [0, 1 + 2 ** 32] };

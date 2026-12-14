@@ -99,6 +99,8 @@
 
 # === RUST ENGINE & ADAPTER CRATES ===
 !/crates/
+!/crates/shared/
+!/crates/shared/*.rs
 !/crates/engine/
 !/crates/engine/Cargo.toml
 !/crates/engine/src/

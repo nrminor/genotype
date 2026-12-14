@@ -16,6 +16,7 @@ import {
   BatchLimits,
 } from "@genotype-ts/core/backend/common";
 import type { FastqBatch } from "@genotype-ts/core/backend/types";
+import { backendRuntime } from "@genotype-ts/core/backend/service";
 import { createFastqRecord } from "@genotype-ts/core/constructors";
 import { packFastqBatches } from "@genotype-ts/core/formats/fastq/batch";
 import { FastqWriter } from "@genotype-ts/core/formats/fastq/writer";
@@ -69,9 +70,11 @@ beforeEach(() => {
   delete state.unavailable;
 });
 
-async function collectBatches(batches: AsyncIterable<FastqBatch>): Promise<FastqBatch[]> {
+async function collectBatches(
+  batches: AsyncIterable<Result.Result<FastqBatch, Schema.SchemaError>>
+): Promise<FastqBatch[]> {
   const collected: FastqBatch[] = [];
-  for await (const batch of batches) collected.push(batch);
+  for await (const batch of batches) collected.push(Result.getOrThrow(batch));
   return collected;
 }
 
@@ -176,13 +179,13 @@ test("packing carries one pending row across the byte boundary without pulling a
   const first = await batches.next();
   expect(first).toMatchObject({
     done: false,
-    value: { count: 1, nameData: new Uint8Array([195, 169]) },
+    value: { success: { count: 1, nameData: new Uint8Array([195, 169]) } },
   });
   expect(pulled).toBe(2);
   const second = await batches.next();
   expect(second).toMatchObject({
     done: false,
-    value: { count: 2, nameData: new Uint8Array([98, 99]) },
+    value: { success: { count: 2, nameData: new Uint8Array([98, 99]) } },
   });
   await expect(batches.next()).resolves.toMatchObject({ done: true });
 });
@@ -304,9 +307,68 @@ test("writer retains a producer error and awaits iterator return without flushin
   expect(state.events).toEqual(["open:reads.fastq", "dispose"]);
 });
 
+test("early completion preserves an iterator's own UnknownError from return", async () => {
+  const backend = await backendRuntime.runPromise(BackendService);
+  const selected = vi
+    .spyOn(backend, "encodeFastqBatches")
+    .mockImplementation((batches) =>
+      writeBatches(Stream.take(batches, 1), "selected").pipe(Effect.as(new Uint8Array()))
+    );
+  const failure = new Cause.UnknownError(new Error("iterator close"));
+  const record = row("read");
+  const source: AsyncIterable<FastqSequence> = {
+    [Symbol.asyncIterator]: () => ({
+      next: async () => ({ done: false, value: record }),
+      return: () => Promise.reject(failure),
+    }),
+  };
+  try {
+    await expect(new FastqWriter().toBytes(source)).rejects.toBe(failure);
+    expect(state.events).toEqual(["open:selected", "dispose"]);
+  } finally {
+    selected.mockRestore();
+  }
+});
+
+test("a producer error takes precedence over a failure closing its iterator", async () => {
+  const failure = new Error("producer failure");
+  const close = vi.fn().mockRejectedValue(new Error("cleanup failure"));
+  const source: AsyncIterable<FastqSequence> = {
+    [Symbol.asyncIterator]: () => ({
+      next: () => Promise.reject(failure),
+      return: close,
+    }),
+  };
+
+  await expect(new FastqWriter().toBytes(source)).rejects.toBe(failure);
+  expect(close).toHaveBeenCalledOnce();
+  expect(state.events).toEqual(["open:bytes:false", "dispose"]);
+});
+
+test("combining pull and close failures does not inspect the producer's rejected values", async () => {
+  const { proxy, revoke } = Proxy.revocable({}, {});
+  revoke();
+  const ordinary = new Error("ordinary rejection");
+  for (const [pull, close] of [
+    [proxy, ordinary],
+    [ordinary, proxy],
+  ] as const) {
+    const source: AsyncIterable<FastqSequence> = {
+      [Symbol.asyncIterator]: () => ({
+        next: () => Promise.reject(pull),
+        return: () => Promise.reject(close),
+      }),
+    };
+    const same = await new FastqWriter().toBytes(source).then(
+      () => false,
+      (error) => error === pull
+    );
+    expect(same).toBe(true);
+  }
+});
+
 test("writer stops at the first full batch on write failure and waits for producer cleanup", async () => {
   const failure = new BackendUnavailableError({
-    method: "writeFastqBatch",
     message: "write failed",
   });
   state.writeFailure = failure;
@@ -343,7 +405,6 @@ test("writer stops at the first full batch on write failure and waits for produc
 
 test("unsupported file writing does not acquire the input iterator", async () => {
   const failure = new BackendUnavailableError({
-    method: "writeFastqBatches",
     message: "no file support",
   });
   state.unavailable = failure;

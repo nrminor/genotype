@@ -1,8 +1,8 @@
 //! Promise-based worker for paired FASTQ sorting.
-use crate::fastq::FastqBatch;
 use genotype_engine::{
     fastq::FastqBatch as EngineFastqBatch,
     sequence_sort::{PairBatch as EnginePairBatch, PairedSequenceSorter, SpillOptions},
+    EngineError,
 };
 use napi::{
     bindgen_prelude::{Buffer, Either, FromNapiValue, Object},
@@ -17,6 +17,8 @@ use std::{
     sync::{mpsc, Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak},
     thread,
 };
+
+use crate::{fastq::FastqBatch, interop::engine_error};
 
 #[napi(object)]
 pub struct PairBatch {
@@ -360,10 +362,10 @@ impl SortPlan {
         budget: Option<u32>,
         temp_dir: Option<String>,
         spill_compression: Option<String>,
-    ) -> napi::Result<Self> {
+    ) -> Result<Self, EngineError> {
         if memory && (budget.is_some() || temp_dir.is_some() || spill_compression.is_some()) {
-            return Err(Error::from_reason(
-                "memory sorting does not accept spill settings",
+            return Err(EngineError::InvalidArgument(
+                "memory sorting does not accept spill settings".into(),
             ));
         }
 
@@ -372,8 +374,7 @@ impl SortPlan {
         } else {
             Self::External {
                 descending,
-                spill: SpillOptions::parse(budget, temp_dir, spill_compression)
-                    .map_err(|error| Error::from_reason(error.to_string()))?,
+                spill: SpillOptions::parse(budget, temp_dir, spill_compression)?,
             }
         })
     }
@@ -427,7 +428,8 @@ impl PairedFastqSequenceSorter {
             memory_budget,
             temp_dir,
             spill_compression,
-        )?;
+        )
+        .map_err(|error| engine_error(env, error))?;
         Ok(Self {
             worker: Worker::spawn(env, plan)?,
         })

@@ -1,4 +1,4 @@
-import { identity, Result } from "effect";
+import { Result, type Schema } from "effect";
 import { createFastaRecord } from "@genotype-ts/core/constructors";
 import type { FastqBatch } from "@genotype-ts/core/backend/types";
 import type { FastaSequence, FastqSequence, QualityEncoding } from "@genotype-ts/core/types";
@@ -10,8 +10,6 @@ import {
 } from "../../internal/fastq-batch";
 import { FastqPacking } from "../../internal/fastq-packing";
 
-export { packFastqBatch } from "../../internal/fastq-packing";
-
 const utf8Decoder = new TextDecoder("utf-8");
 
 /** @internal Packs whole records, counting UTF-8 bytes and every offset. */
@@ -19,13 +17,23 @@ export async function* packFastqBatches(
   sequences: AsyncIterable<FastaSequence | FastqSequence>,
   targetBytes: number,
   targetRecords: number
-): AsyncGenerator<FastqBatch> {
+): AsyncGenerator<Result.Result<FastqBatch, Schema.SchemaError>> {
   const packing = new FastqPacking({ targetBytes, maxRecords: targetRecords });
   for await (const record of sequences) {
-    const batches = Result.getOrThrowWith(packing.push(record), identity);
-    for (const batch of batches) yield batch;
+    const packed = packing.push(record);
+    if (Result.isFailure(packed)) {
+      yield Result.fail(packed.failure);
+      return;
+    }
+    for (const batch of packed.success) yield Result.succeed(batch);
   }
-  yield* Result.getOrThrowWith(packing.finish(), identity);
+
+  const tail = packing.finish();
+  if (Result.isFailure(tail)) {
+    yield Result.fail(tail.failure);
+    return;
+  }
+  for (const batch of tail.success) yield Result.succeed(batch);
 }
 
 /** Checks transport layout and returns owned operation output; this is not input admission. */

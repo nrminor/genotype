@@ -22,9 +22,9 @@ import { AbstractParser } from "./abstract-parser";
 const DEFAULT_BATCH_SIZE = 4096;
 const utf8_decoder = new TextDecoder();
 
-function fastaRecords(
-  acquire: Effect.Effect<FastaReaderHandle, FileError | ParseError, BackendService>
-): Stream.Stream<FastaSequence, FileError | ParseError, BackendService> {
+function fastaRecords<E>(
+  acquire: Effect.Effect<FastaReaderHandle, E, BackendService>
+): Stream.Stream<FastaSequence, E | ParseError, BackendService> {
   return Stream.unwrap(
     Effect.gen(function* () {
       const reader = yield* Effect.acquireRelease(acquire, (r) => Effect.sync(() => r.close()));
@@ -50,33 +50,28 @@ function fastaRecords(
   );
 }
 
-function acquireFastaReaderFromPath(
-  filePath: string
-): Effect.Effect<FastaReaderHandle, FileError | ParseError, BackendService> {
+const fastaParseError = (error: Error) => Effect.fail(new ParseError(error.message, "FASTA"));
+const fastaInputErrors = {
+  BackendUnavailableError: (error: Error) =>
+    Effect.fail(
+      new ParseError(`FASTA parsing requires a native or wasm backend: ${error.message}`, "FASTA")
+    ),
+  BackendInvalidArgumentError: fastaParseError,
+  BackendInvalidOffsetsError: fastaParseError,
+};
+
+function acquireFastaReaderFromPath(filePath: string) {
   return BackendService.use((b) => b.createFastaReaderFromPath(filePath)).pipe(
     Effect.catchTags({
-      BackendUnavailableError: (e) =>
-        Effect.fail(
-          new ParseError(`FASTA parsing requires a native or wasm backend: ${e.message}`, "FASTA")
-        ),
-      BackendIOError: (e) => Effect.fail(new FileError(e.message, filePath, "read")),
-      BackendValidationError: (e) => Effect.fail(new ParseError(e.message, "FASTA")),
+      ...fastaInputErrors,
+      BackendIOError: (e) => Effect.fail(new FileError(e.message, filePath, "read", e)),
     })
   );
 }
 
-function acquireFastaReaderFromBytes(
-  bytes: Uint8Array
-): Effect.Effect<FastaReaderHandle, ParseError, BackendService> {
+function acquireFastaReaderFromBytes(bytes: Uint8Array) {
   return BackendService.use((b) => b.createFastaReaderFromBytes(bytes)).pipe(
-    Effect.catchTags({
-      BackendUnavailableError: (e) =>
-        Effect.fail(
-          new ParseError(`FASTA parsing requires a native or wasm backend: ${e.message}`, "FASTA")
-        ),
-      BackendIOError: (e) => Effect.fail(new ParseError(e.message, "FASTA")),
-      BackendValidationError: (e) => Effect.fail(new ParseError(e.message, "FASTA")),
-    })
+    Effect.catchTags({ ...fastaInputErrors, BackendIOError: fastaParseError })
   );
 }
 

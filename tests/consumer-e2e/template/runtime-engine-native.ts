@@ -49,9 +49,9 @@ async function checkOwnership(path: string) {
   const read = Stream.runDrain(backend.readFastqBatches(broken, limits));
   const failure = await Effect.runPromise(Effect.flip(read));
   assert(Schema.is(BackendIOError)(failure));
-  assert.equal(failure.method, "readBatch");
+  assert.equal(failure.stage, "read");
   assert(Predicate.isError(failure.cause));
-  assert(BackendIOError.fields.diagnostics.guards.Reported(failure.diagnostics));
+  assert(failure.diagnostics.sources.length > 0);
   assert.equal(failure.diagnostics.kind, "UnexpectedEof");
   assert.equal(failure.diagnostics.rawOsCode, null);
   assert.deepEqual(fileDescriptors(broken), [], "failed read");

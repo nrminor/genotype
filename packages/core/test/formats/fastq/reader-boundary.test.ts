@@ -93,7 +93,7 @@ test.each([
 
 test("reader propagates a transport error unchanged and awaits release before rejecting", async () => {
   const failure = new BackendBoundaryError({
-    method: "readFastqBatch",
+    stage: "read",
     reason: "InvalidReply",
     cause: new Error("invalid packed offsets"),
   });

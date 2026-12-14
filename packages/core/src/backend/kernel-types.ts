@@ -60,16 +60,7 @@ export interface SequenceMetricsResult {
   maxQual?: Int32Array;
 }
 
-export interface TranslateBatchOptions {
-  frameOffset: number;
-  reverse: boolean;
-  convertStartCodons: boolean;
-  allowAlternativeStarts: boolean;
-  trimAtFirstStop: boolean;
-  removeStopCodons: boolean;
-  stopCodonChar: string;
-  unknownCodonChar: string;
-}
+export type { TranslateBatchOptions, PairedReadMergeOptions } from "../internal/kernel-options";
 
 export interface PairedReadMergeResult {
   /** 1 when the pair merged, 0 when no acceptable overlap was found. */
@@ -82,21 +73,6 @@ export interface PairedReadMergeResult {
   qualityData: Uint8Array;
   /** N+1 offsets into qualityData. */
   qualityOffsets: Uint32Array;
-}
-
-export interface PairedReadMergeOptions {
-  overlapDiffMax: number;
-  minOverlap: number;
-  diffPercentMax: number;
-  minComparisons: number;
-  overlapTiePolicy: PairedReadOverlapTiePolicy;
-  mergeTiePolicy: PairedReadMergeTiePolicy;
-  maxOutputQual: number;
-  qualityOnly: boolean;
-  minBaseCorrectionDeltaQ: number;
-  validateOverlap: boolean;
-  validationPreset: PairedReadValidationPreset;
-  correctOverlap: boolean;
 }
 
 export const enum PairedReadOverlapTiePolicy {

@@ -1,14 +1,3 @@
-import type {
-  ClassifyResult,
-  PatternSearchResult,
-  SequenceMetricFlag,
-  SequenceMetricsResult,
-  TransformOp,
-  TransformResult,
-  TranslateBatchOptions,
-  ValidationMode,
-} from "./kernel-types";
-
 /**
  * Batch options for grep-style approximate matching.
  */
@@ -89,14 +78,6 @@ export interface FastqBatch {
 }
 
 /**
- * Stateful handle for reading FASTQ records in batches.
- */
-export interface FastqReaderHandle {
-  readBatch(maxRecords: number): Promise<FastqBatch | null>;
-  close(): void;
-}
-
-/**
  * A batch of parsed FASTA records in struct-of-arrays layout.
  * Mirrors the Rust-side FastaBatch.
  */
@@ -116,15 +97,6 @@ export interface FastaBatch {
 export interface FastaReaderHandle {
   readBatch(maxRecords: number): Promise<FastaBatch | null>;
   close(): void;
-}
-
-/**
- * Stateful handle for writing FASTQ records in batches.
- * Accepts the same batch layout that FastqReaderHandle produces.
- */
-export interface FastqWriterHandle {
-  writeBatch(batch: FastqBatch): Promise<void>;
-  finish(): Promise<Uint8Array | null>;
 }
 
 export const spillCompressions = ["zstd", "lz4", "snappy", "none"] as const;
@@ -221,125 +193,10 @@ export interface FastaWriterHandle {
   finish(): Promise<Uint8Array | null>;
 }
 
-/**
- * Backend abstraction for genotype compute/parsing capabilities.
- *
- * Consumers depend on this interface rather than directly on napi or
- * wasm presentation layers.
- */
-export interface GenotypeBackend {
-  kind: "node-native" | "wasm" | "none";
-
-  // ── stateless kernels ─────────────────────────────────────────
-
-  grepBatch?(
-    sequences: Uint8Array,
-    offsets: Uint32Array,
-    pattern: Uint8Array,
-    options: GrepBatchOptions
-  ): Promise<Uint8Array>;
-
-  findPatternBatch?(
-    sequences: Uint8Array,
-    offsets: Uint32Array,
-    pattern: Uint8Array,
-    options: FindPatternBatchOptions
-  ): Promise<PatternSearchResult>;
-
-  transformBatch?(
-    sequences: Uint8Array,
-    offsets: Uint32Array,
-    op: TransformOp
-  ): Promise<TransformResult>;
-
-  removeGapsBatch?(
-    sequences: Uint8Array,
-    offsets: Uint32Array,
-    gapChars: string
-  ): Promise<TransformResult>;
-
-  replaceAmbiguousBatch?(
-    sequences: Uint8Array,
-    offsets: Uint32Array,
-    replacement: string
-  ): Promise<TransformResult>;
-
-  replaceInvalidBatch?(
-    sequences: Uint8Array,
-    offsets: Uint32Array,
-    mode: ValidationMode,
-    replacement: string
-  ): Promise<TransformResult>;
-
-  classifyBatch?(sequences: Uint8Array, offsets: Uint32Array): Promise<ClassifyResult>;
-
-  checkValidBatch?(
-    sequences: Uint8Array,
-    offsets: Uint32Array,
-    mode: ValidationMode
-  ): Promise<Uint8Array>;
-
-  qualityAvgBatch?(
-    quality: Uint8Array,
-    offsets: Uint32Array,
-    asciiOffset: number
-  ): Promise<Float64Array>;
-
-  qualityTrimBatch?(
-    quality: Uint8Array,
-    offsets: Uint32Array,
-    asciiOffset: number,
-    threshold: number,
-    windowSize: number,
-    trimStart: boolean,
-    trimEnd: boolean
-  ): Promise<Uint32Array>;
-
-  qualityBinBatch?(
-    quality: Uint8Array,
-    offsets: Uint32Array,
-    boundaries: Uint8Array,
-    representatives: Uint8Array
-  ): Promise<TransformResult>;
-
-  sequenceMetricsBatch?(
-    sequences: Uint8Array,
-    seqOffsets: Uint32Array,
-    quality: Uint8Array,
-    qualOffsets: Uint32Array,
-    metricFlags: number,
-    asciiOffset: number
-  ): Promise<SequenceMetricsResult>;
-
-  translateBatch?(
-    sequences: Uint8Array,
-    offsets: Uint32Array,
-    translationLut: Uint8Array,
-    startMask: Uint8Array,
-    alternativeStartMask: Uint8Array,
-    options: TranslateBatchOptions
-  ): Promise<TransformResult>;
-
-  hashBatch?(
-    sequences: Uint8Array,
-    offsets: Uint32Array,
-    caseInsensitive: boolean
-  ): Promise<Uint8Array>;
-
-  createFastqSequenceSorter?(options: FastqSequenceSortOptions): Promise<FastqSequenceSorterHandle>;
-
-  // ── stateful readers ──────────────────────────────────────────
-
-  createAlignmentReaderFromPath?(path: string): Promise<AlignmentReaderHandle>;
-  createAlignmentReaderFromBytes?(bytes: Uint8Array): Promise<AlignmentReaderHandle>;
-}
-
-/**
- * Backend with no accelerated/native capabilities.
- */
-export interface NullBackend extends GenotypeBackend {
-  kind: "none";
-}
-
 // Re-exported enum/value types used by backend clients.
-export type { SequenceMetricFlag, TransformOp, TranslateBatchOptions, ValidationMode };
+export type {
+  SequenceMetricFlag,
+  TransformOp,
+  TranslateBatchOptions,
+  ValidationMode,
+} from "./kernel-types";

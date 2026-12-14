@@ -77,32 +77,6 @@ impl std::error::Error for EngineError {
     }
 }
 
-/// Target-specific diagnostics for an I/O failure, for use at binding boundaries.
-#[derive(Debug)]
-pub struct IoDetails {
-    pub context: String,
-    pub kind: String,
-    pub raw_os_code: Option<i32>,
-    pub sources: Vec<String>,
-}
-
-impl IoDetails {
-    pub fn new(context: String, source: &std::io::Error) -> Self {
-        let mut sources = Vec::new();
-        let mut current: Option<&(dyn std::error::Error + 'static)> = Some(source);
-        while let Some(error) = current {
-            sources.push(error.to_string());
-            current = error.source();
-        }
-        Self {
-            context,
-            kind: format!("{:?}", source.kind()),
-            raw_os_code: source.raw_os_error(),
-            sources,
-        }
-    }
-}
-
 /// The result of a batch transform operation.
 #[derive(Debug)]
 pub struct TransformResult {
@@ -764,32 +738,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn io_details_preserve_the_os_error_and_nested_sources() {
-        #[derive(Debug)]
-        struct Outer(std::io::Error);
-
-        impl std::fmt::Display for Outer {
-            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                f.write_str("outer")
-            }
-        }
-
-        impl std::error::Error for Outer {
-            fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-                Some(&self.0)
-            }
-        }
-
-        let nested = std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            Outer(std::io::Error::new(
-                std::io::ErrorKind::UnexpectedEof,
-                "leaf",
-            )),
-        );
-        let error = EngineError::io("read", nested);
-        assert_eq!(error.to_string(), "[io] read: outer");
-        let EngineError::Io { context, source } = &error else {
+    fn io_retains_its_original_source() {
+        let error = EngineError::io("open", std::io::Error::from_raw_os_error(2));
+        let EngineError::Io { source, .. } = &error else {
             panic!("expected I/O failure");
         };
         let retained = std::error::Error::source(&error).unwrap();
@@ -797,17 +748,6 @@ mod tests {
             retained.downcast_ref::<std::io::Error>().unwrap(),
             source
         ));
-
-        let details = IoDetails::new(context.clone(), source);
-        assert_eq!(details.context, "read");
-        assert_eq!(details.kind, "InvalidData");
-        assert_eq!(details.raw_os_code, None);
-        assert_eq!(details.sources, ["outer", "leaf"]);
-
-        let raw = IoDetails::new("open".into(), &std::io::Error::from_raw_os_error(2));
-        #[cfg(unix)]
-        assert_eq!(raw.kind, "NotFound");
-        assert_eq!(raw.raw_os_code, Some(2));
     }
 
     #[test]

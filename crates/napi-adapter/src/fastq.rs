@@ -1,10 +1,10 @@
 //! Napi wrappers for the engine's FASTQ reader and writer.
 
-use crate::binding_error::binding_error;
-
 use genotype_engine as engine;
 use napi::bindgen_prelude::*;
 use napi_derive::napi;
+
+use crate::interop::{closed_fastq_writer, engine_error};
 
 #[napi(object)]
 pub struct FastqBatch {
@@ -46,7 +46,7 @@ impl FastqReader {
     #[allow(clippy::needless_pass_by_value)]
     pub fn open(env: Env, path: String) -> napi::Result<Self> {
         let inner = engine::fastq::FastqReader::open_from_path(&path)
-            .map_err(|error| binding_error(env, error))?;
+            .map_err(|error| engine_error(env, error))?;
         Ok(Self { inner: Some(inner) })
     }
 
@@ -54,7 +54,7 @@ impl FastqReader {
     #[allow(clippy::needless_pass_by_value)]
     pub fn open_bytes(env: Env, data: Buffer) -> napi::Result<Self> {
         let inner = engine::fastq::FastqReader::open_from_bytes(data.to_vec())
-            .map_err(|error| binding_error(env, error))?;
+            .map_err(|error| engine_error(env, error))?;
         Ok(Self { inner: Some(inner) })
     }
 
@@ -66,18 +66,18 @@ impl FastqReader {
         target_bytes: f64,
     ) -> napi::Result<Option<FastqBatch>> {
         let reader = self.inner.as_mut().ok_or_else(|| {
-            binding_error(
+            engine_error(
                 env,
                 engine::EngineError::InvalidArgument("reader already disposed".into()),
             )
         })?;
         let (max_records, target_bytes) =
             engine::fastq::checked_batch_limits(max_records, target_bytes)
-                .map_err(|error| binding_error(env, error))?;
+                .map_err(|error| engine_error(env, error))?;
         reader
             .read_batch(max_records, target_bytes)
             .map(|opt| opt.map(Into::into))
-            .map_err(|error| binding_error(env, error))
+            .map_err(|error| engine_error(env, error))
     }
 
     #[napi]
@@ -97,7 +97,7 @@ impl FastqWriter {
     #[allow(clippy::needless_pass_by_value)]
     pub fn open(env: Env, path: String, compress: bool) -> napi::Result<Self> {
         let inner = engine::fastq::FastqWriter::open_to_path(&path, compress)
-            .map_err(|error| binding_error(env, error))?;
+            .map_err(|error| engine_error(env, error))?;
         Ok(Self { inner: Some(inner) })
     }
 
@@ -123,9 +123,13 @@ impl FastqWriter {
         quality_offsets: &[u32],
         count: f64,
     ) -> napi::Result<()> {
-        let w = self.inner.as_mut().ok_or_else(|| closed_writer(env))?;
+        let w = self
+            .inner
+            .as_mut()
+            .ok_or_else(closed_fastq_writer)
+            .map_err(|error| engine_error(env, error))?;
         let count =
-            engine::fastq::checked_batch_count(count).map_err(|error| binding_error(env, error))?;
+            engine::fastq::checked_batch_count(count).map_err(|error| engine_error(env, error))?;
         let batch = engine::fastq::FastqBatchRef {
             count,
             name: (name_data, name_offsets),
@@ -134,26 +138,23 @@ impl FastqWriter {
             quality: (quality_data, quality_offsets),
         };
         w.write_batch_ref(&batch)
-            .map_err(|error| binding_error(env, error))
+            .map_err(|error| engine_error(env, error))
     }
 
     #[napi]
     pub fn finish(&mut self, env: Env) -> napi::Result<Option<Buffer>> {
-        let w = self.inner.take().ok_or_else(|| closed_writer(env))?;
+        let w = self
+            .inner
+            .take()
+            .ok_or_else(closed_fastq_writer)
+            .map_err(|error| engine_error(env, error))?;
         w.finish()
             .map(|opt| opt.map(Into::into))
-            .map_err(|error| binding_error(env, error))
+            .map_err(|error| engine_error(env, error))
     }
 
     #[napi]
     pub fn dispose(&mut self) {
         drop(self.inner.take());
     }
-}
-
-fn closed_writer(env: Env) -> napi::Error {
-    binding_error(
-        env,
-        engine::EngineError::InvalidArgument("writer already finished or disposed".into()),
-    )
 }

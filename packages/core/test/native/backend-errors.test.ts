@@ -5,20 +5,23 @@ import {
   BackendIOError,
   BackendService,
   BackendUnavailableError,
-  BackendValidationError,
   BatchLimits,
   FastqWriteOptions,
 } from "@genotype-ts/core/backend/common";
 import * as service from "@genotype-ts/core/backend/service";
-import { TransformOp, type TransformResult } from "@genotype-ts/core/backend/kernel-types";
-import type { FastqBatch, FastqReaderHandle } from "@genotype-ts/core/backend/types";
+import {
+  TransformOp,
+  type TransformResult,
+  type ClassifyResult,
+} from "@genotype-ts/core/backend/kernel-types";
+import type { FastqBatch } from "@genotype-ts/core/backend/types";
 import {
   BackendBoundaryError,
   BackendError as InternalBackendError,
   BackendInvalidArgumentError,
   BackendInvalidOffsetsError,
-  IODiagnostics,
-  classifyBindingFailure,
+  backendError,
+  finishError,
   decodeEncodedBytesReply,
 } from "@genotype-ts/core/internal/backend-errors";
 
@@ -28,22 +31,16 @@ class BindingException extends Error {
   }
 }
 
-const bindingError = (cause: unknown) =>
-  Effect.runSync(Effect.flip(classifyBindingFailure("transformBatch", cause)));
-
 test("classifies offsets using the binding payload and retains the exception", () => {
   const cause = new BindingException({
     version: 1,
     code: "InvalidOffsets",
     message: "terminal offset exceeds data length",
   });
-  const failure = classifyBindingFailure("transformBatch", cause);
-  expectTypeOf(failure).toEqualTypeOf<Effect.Effect<never, BackendError>>();
-
-  const error = Effect.runSync(Effect.flip(failure));
+  const error = backendError(cause);
+  expectTypeOf(error).toEqualTypeOf<BackendError>();
   expect(error).toBeInstanceOf(BackendInvalidOffsetsError);
   expect(error).toMatchObject({
-    method: "transformBatch",
     message: "terminal offset exceeds data length",
   });
   expect(error.cause).toBe(cause);
@@ -55,7 +52,7 @@ test("distinguishes invalid arguments from invalid offsets", () => {
     code: "InvalidArgument",
     message: "invalid offsets",
   });
-  const error = bindingError(cause);
+  const error = backendError(cause);
   expect(error).toBeInstanceOf(BackendInvalidArgumentError);
   expect(error.message).toBe("invalid offsets");
   expect(error.cause).toBe(cause);
@@ -76,14 +73,12 @@ test.each([null, -2_147_483_648, 2_147_483_647])(
       message: "full diagnostic",
       details,
     });
-    const failure = classifyBindingFailure("finishFastqWriter", cause);
-    const error = Effect.runSync(Effect.flip(failure));
-
+    const error = finishError(cause);
     expect(error).toBeInstanceOf(BackendIOError);
     expect(error).toMatchObject({
-      method: "finishFastqWriter",
+      stage: "finish",
       message: "full diagnostic",
-      diagnostics: IODiagnostics.cases.Reported.make(details),
+      diagnostics: details,
     });
     expect(error.cause).toBe(cause);
   }
@@ -117,18 +112,18 @@ test.each([
   },
 ])("rejects malformed metadata: %j", (payload) => {
   const cause = new BindingException(payload);
-  const error = bindingError(cause);
+  const error = backendError(cause);
 
   expect(error).toBeInstanceOf(BackendBoundaryError);
-  expect(error).toMatchObject({ method: "transformBatch", reason: "InvalidFailurePayload" });
+  expect(error).toMatchObject({ reason: "InvalidFailurePayload" });
   expect(error.cause).toBe(cause);
 });
 
 test.each([undefined, null, "InvalidOffsets", new Error("InvalidArgument"), {}])(
   "treats absent metadata as unrecognized even when the message resembles a code: %s",
   (cause) => {
-    const error = bindingError(cause);
-    expect(error).toMatchObject({ method: "transformBatch", reason: "UnrecognizedFailure" });
+    const error = backendError(cause);
+    expect(error).toMatchObject({ reason: "UnrecognizedFailure" });
     expect(error.cause).toBe(cause);
   }
 );
@@ -158,38 +153,36 @@ test("contains foreign access failures in the typed error channel", () => {
   ];
 
   for (const cause of failures) {
-    const error = bindingError(cause);
-    expect(error).toMatchObject({ method: "transformBatch", reason: "InvalidFailurePayload" });
+    const error = backendError(cause);
+    expect(error).toMatchObject({ reason: "InvalidFailurePayload" });
     expect(error.cause).toBe(cause);
   }
 });
 
 test("passes strict Schema instances through without relabeling them", () => {
-  const fields = { method: "original", message: "original message" };
+  const fields = { message: "original message" };
   const cause = new Error("original cause");
   const strictErrors: BackendError[] = [
     new BackendUnavailableError(fields),
     new BackendInvalidOffsetsError({ ...fields, cause }),
     new BackendInvalidArgumentError({ ...fields, cause }),
-    new BackendIOError({ ...fields, cause, diagnostics: IODiagnostics.cases.NotReported.make({}) }),
-    new BackendBoundaryError({ method: fields.method, cause, reason: "InvalidReply" }),
+    new BackendIOError({
+      ...fields,
+      cause,
+      diagnostics: { context: "reading", kind: "NotFound", rawOsCode: 2, sources: ["missing"] },
+    }),
+    new BackendBoundaryError({ cause, reason: "InvalidReply" }),
   ];
 
   for (const error of strictErrors) {
-    expect(bindingError(error)).toBe(error);
+    expect(backendError(error)).toBe(error);
   }
 });
 
-test("leaves legacy validation outside the strict schema and preserves re-export identities", () => {
-  const legacy = new BackendValidationError({ method: "legacy", message: "invalid input" });
-  expect(Schema.is(BackendError)(legacy)).toBe(false);
-  const error = bindingError(legacy);
-  expect(error).toMatchObject({ reason: "UnrecognizedFailure" });
-  expect(error.cause).toBe(legacy);
-
+test("uses a single set of error constructors across backend exports", () => {
+  expect(service).not.toHaveProperty("BackendValidationError");
   expect(service.BackendError).toBe(InternalBackendError);
   expect(service.BackendService).toBe(BackendService);
-  expect(service.BackendValidationError).toBe(BackendValidationError);
   expect(service.BackendUnavailableError).toBe(BackendUnavailableError);
   expect(service.BackendIOError).toBe(BackendIOError);
 });
@@ -197,7 +190,7 @@ test("leaves legacy validation outside the strict schema and preserves re-export
 test("returns valid byte replies by identity", () => {
   const replies = [new Uint8Array([1, 2]), new Uint8Array(), Buffer.from([3])];
   for (const reply of replies) {
-    const decoded = decodeEncodedBytesReply("finishFastqWriter", reply);
+    const decoded = decodeEncodedBytesReply(reply);
     expectTypeOf(decoded).toEqualTypeOf<Effect.Effect<Uint8Array, BackendBoundaryError>>();
     expect(Effect.runSync(decoded)).toBe(reply);
   }
@@ -212,10 +205,10 @@ test("rejects invalid byte replies and retains the original reply", () => {
   const proxy = new Proxy(new Uint8Array(1), {});
   const replies = [undefined, null, [1, 2], new Uint16Array([1]), revoked.proxy, detached, proxy];
   for (const reply of replies) {
-    const decoded = decodeEncodedBytesReply("finishFastqWriter", reply);
+    const decoded = decodeEncodedBytesReply(reply);
     const error = Effect.runSync(Effect.flip(decoded));
     expect(error).toBeInstanceOf(BackendBoundaryError);
-    expect(error).toMatchObject({ method: "finishFastqWriter", reason: "InvalidReply" });
+    expect(error).toMatchObject({ stage: "finish", reason: "InvalidReply" });
     expect(error.cause).toBe(reply);
   }
 });
@@ -256,31 +249,26 @@ test("the null backend fails before pulling either writer source", () => {
     const readPath = backend.readFastqBatches("unused.fastq", limits);
     const readBytes = backend.readFastqBatchesFromBytes(bytes, limits);
     const transform = backend.transformBatch(bytes, offsets, TransformOp.Reverse);
-    const legacyRead = backend.createFastqReaderFromPath("unused.fastq");
-    type LegacyError = BackendUnavailableError | BackendIOError | BackendValidationError;
+    const classify = backend.classifyBatch(bytes, offsets);
 
     expectTypeOf(write).toEqualTypeOf<Effect.Effect<void, string | BackendError, Source>>();
     expectTypeOf(encode).toEqualTypeOf<Effect.Effect<Uint8Array, string | BackendError, Source>>();
     expectTypeOf(readPath).toEqualTypeOf<Stream.Stream<FastqBatch, BackendError>>();
     expectTypeOf(readBytes).toEqualTypeOf<Stream.Stream<FastqBatch, BackendError>>();
     expectTypeOf(transform).toEqualTypeOf<Effect.Effect<TransformResult, BackendError>>();
-    expectTypeOf(legacyRead).toEqualTypeOf<Effect.Effect<FastqReaderHandle, LegacyError>>();
-    expectTypeOf<BackendValidationError>().not.toExtend<BackendError>();
+    expectTypeOf(classify).toEqualTypeOf<Effect.Effect<ClassifyResult, BackendError>>();
 
-    const operations: ReadonlyArray<{
-      method: string;
-      run: Effect.Effect<unknown, string | BackendError, Source>;
-    }> = [
-      { method: "writeFastqBatches", run: write },
-      { method: "encodeFastqBatches", run: encode },
-      { method: "readFastqBatches", run: Stream.runDrain(readPath) },
-      { method: "readFastqBatchesFromBytes", run: Stream.runDrain(readBytes) },
-      { method: "transformBatch", run: transform },
+    const operations: ReadonlyArray<Effect.Effect<unknown, string | BackendError, Source>> = [
+      write,
+      encode,
+      Stream.runDrain(readPath),
+      Stream.runDrain(readBytes),
+      transform,
+      classify,
     ];
-    for (const { method, run } of operations) {
+    for (const run of operations) {
       const error = yield* Effect.flip(run);
       expect(error).toBeInstanceOf(BackendUnavailableError);
-      expect(error).toMatchObject({ method });
     }
   });
 

@@ -8,14 +8,17 @@ import {
   BatchLimits,
   FastqWriteOptions,
 } from "@genotype-ts/core/backend/common";
-import { TransformOp } from "@genotype-ts/core/backend/kernel-types";
+import { SequenceMetricFlag, TransformOp } from "@genotype-ts/core/backend/kernel-types";
 import { makeWasmLayer, WasmInitializationError } from "@genotype-ts/core/backend/wasm";
-import { BackendBoundaryError, IODiagnostics } from "@genotype-ts/core/internal/backend-errors";
+import { BackendBoundaryError } from "@genotype-ts/core/internal/backend-errors";
 import {
+  ClassifyResult,
+  SequenceMetricsResult,
   TransformResult,
   WasmFastqBatch,
   WasmFastqReader,
   WasmFastqWriter,
+  classify_batch,
 } from "@genotype-ts/engine-wasm";
 
 const layer = makeWasmLayer(() =>
@@ -120,8 +123,7 @@ test("a real WASM read failure keeps the binding exception and releases ownershi
   const failure = await Effect.runPromise(Effect.flip(Effect.provide(program, layer)));
   if (!Schema.is(BackendIOError)(failure))
     throw new Error("Expected BackendIOError", { cause: failure });
-  expect(failure.method).toBe("readBatch");
-  expect(IODiagnostics.guards.Reported(failure.diagnostics)).toBe(true);
+  expect(failure.stage).toBe("read");
   expect(failure.diagnostics).toMatchObject({ kind: "UnexpectedEof", rawOsCode: null });
   expect(read).toHaveBeenCalledTimes(2);
   expect(read.mock.results[1]?.type).toBe("throw");
@@ -130,20 +132,34 @@ test("a real WASM read failure keeps the binding exception and releases ownershi
   expect(freeReader).toHaveBeenCalledTimes(1);
 });
 
-test("a non-wrapper reply is rejected without attempting a nonexistent free", async () => {
-  const malformed = { count: 0 };
-  // @ts-expect-error Fault injection: the generated binding returned a plain object.
-  vi.spyOn(WasmFastqReader.prototype, "read_batch").mockReturnValueOnce(malformed);
-  const free = vi.spyOn(WasmFastqReader.prototype, "free");
-  const run = BackendService.use((backend) =>
-    Stream.runDrain(backend.readFastqBatchesFromBytes(bytes, limits))
-  );
-  const failure = await Effect.runPromise(Effect.flip(Effect.provide(run, layer)));
-  if (!Schema.is(BackendBoundaryError)(failure)) throw failure;
-  expect(failure.reason).toBe("InvalidReply");
-  expect(failure.cause).toBe(malformed);
-  expect(free).toHaveBeenCalledOnce();
-});
+const revokedReply = Proxy.revocable({}, {});
+revokedReply.revoke();
+
+test.each([
+  { description: "plain object", malformed: { count: 0 } },
+  { description: "revoked proxy", malformed: revokedReply.proxy },
+])(
+  "a $description reply is rejected before registering a batch finalizer",
+  async ({ malformed }) => {
+    const free = vi.spyOn(WasmFastqReader.prototype, "free");
+    const freeBatch = vi.spyOn(WasmFastqBatch.prototype, "free");
+    const run = BackendService.use((backend) =>
+      Stream.runDrain(backend.readFastqBatchesFromBytes(bytes, limits))
+    );
+    const read = WasmFastqReader.prototype.read_batch;
+    // @ts-expect-error Inject an invalid reply directly: Vitest spies inspect returned proxies.
+    WasmFastqReader.prototype.read_batch = () => malformed;
+    const failure = await Effect.runPromise(Effect.flip(Effect.provide(run, layer))).finally(() => {
+      WasmFastqReader.prototype.read_batch = read;
+    });
+    if (!Schema.is(BackendBoundaryError)(failure)) throw failure;
+    expect(failure.stage).toBe("read");
+    expect(failure.reason).toBe("InvalidReply");
+    expect(failure.cause === malformed).toBe(true);
+    expect(free).toHaveBeenCalledOnce();
+    expect(freeBatch).not.toHaveBeenCalled();
+  }
+);
 
 test("a corrupt getter on a real WASM batch yields InvalidReply and still frees the batch", async () => {
   const read = vi.spyOn(WasmFastqReader.prototype, "read_batch");
@@ -161,11 +177,42 @@ test("a corrupt getter on a real WASM batch yields InvalidReply and still frees 
   if (!Schema.is(BackendBoundaryError)(failure)) {
     throw new Error("Expected BackendBoundaryError", { cause: failure });
   }
-  expect(failure).toMatchObject({ method: "readBatch", reason: "InvalidReply" });
+  expect(failure).toMatchObject({ stage: "read", reason: "InvalidReply" });
   expect(freeBatch).toHaveBeenCalledTimes(1);
   expect(freeReader).toHaveBeenCalledTimes(1);
   expect(freeBatch.mock.contexts[0]).toBe(read.mock.results[0]?.value);
   expect(failure.cause).toBe(freeBatch.mock.contexts[0]);
+});
+
+test("a wrong-class WASM result is still released before rejecting it", async () => {
+  const free = vi.spyOn(ClassifyResult.prototype, "free");
+  const program = Effect.gen(function* () {
+    const backend = yield* BackendService;
+    const wrong = classify_batch(bytes, Uint32Array.of(0, bytes.length));
+    // @ts-expect-error Inject a real but unexpected owner.
+    vi.spyOn(WasmFastqReader.prototype, "read_batch").mockReturnValueOnce(wrong);
+    const read = backend.readFastqBatchesFromBytes(bytes, limits);
+    const error = yield* Effect.flip(Stream.runDrain(read));
+    if (!Schema.is(BackendBoundaryError)(error)) throw error;
+    expect(error.reason).toBe("InvalidReply");
+    expect(error.cause).toBe(wrong);
+    expect(free).toHaveBeenCalledOnce();
+  });
+  await Effect.runPromise(Effect.provide(program, layer));
+});
+
+test("sorter capability inspection stays in the open error channel", async () => {
+  const cause = new Error("unreadable mode");
+  const options = {
+    get mode(): never {
+      throw cause;
+    },
+  };
+  const open = BackendService.use((backend) => backend.createPairedSequenceSorter(options));
+  const error = await Effect.runPromise(open.pipe(Effect.flip, Effect.provide(layer)));
+  if (!Schema.is(BackendBoundaryError)(error)) throw error;
+  expect(error.cause).toBe(cause);
+  expect(error.stage).toBe("open");
 });
 
 test("transform frees its WASM result and returns detached columns", async () => {
@@ -195,7 +242,49 @@ test("a malformed WASM transform result is freed and retained as the boundary ca
   expect(free).toHaveBeenCalledTimes(1);
   if (!Schema.is(BackendBoundaryError)(failure)) throw failure;
   expect(failure.reason).toBe("InvalidReply");
+  expect(failure.stage).toBeUndefined();
   expect(failure.cause).toBe(free.mock.contexts[0]);
+});
+
+test("a throwing classify getter frees the real WASM wrapper once and reports InvalidReply", async () => {
+  const free = vi.spyOn(ClassifyResult.prototype, "free");
+  const counts = vi.spyOn(ClassifyResult.prototype, "counts", "get").mockImplementation(() => {
+    throw new Error("corrupt counts getter");
+  });
+  const run = BackendService.use((backend) =>
+    backend.classifyBatch(encoder.encode("AC"), Uint32Array.of(0, 2))
+  );
+
+  const failure = await Effect.runPromise(Effect.flip(Effect.provide(run, layer)));
+  if (!Schema.is(BackendBoundaryError)(failure)) throw failure;
+  expect(failure.reason).toBe("InvalidReply");
+  expect(failure.stage).toBeUndefined();
+  expect(counts).toHaveBeenCalledOnce();
+  expect(free).toHaveBeenCalledOnce();
+  expect(failure.cause).toBe(free.mock.contexts[0]);
+  expect(free.mock.contexts[0]).toBe(counts.mock.contexts[0]);
+});
+
+test("sequence metrics reads each requested getter once before freeing the WASM result", async () => {
+  const lengths = vi.spyOn(SequenceMetricsResult.prototype, "lengths", "get");
+  const gc = vi.spyOn(SequenceMetricsResult.prototype, "gc", "get");
+  const free = vi.spyOn(SequenceMetricsResult.prototype, "free");
+  const run = BackendService.use((backend) =>
+    backend.sequenceMetricsBatch(
+      encoder.encode("AC"),
+      Uint32Array.of(0, 2),
+      new Uint8Array(),
+      Uint32Array.of(0, 0),
+      SequenceMetricFlag.Length | SequenceMetricFlag.Gc,
+      33
+    )
+  );
+
+  const result = await Effect.runPromise(Effect.provide(run, layer));
+  expect(result).toStrictEqual({ lengths: Uint32Array.of(2), gc: Float64Array.of(50) });
+  expect(lengths).toHaveBeenCalledOnce();
+  expect(gc).toHaveBeenCalledOnce();
+  expect(free).toHaveBeenCalledOnce();
 });
 
 test("successful WASM encoding finishes once and frees the writer", async () => {
@@ -250,7 +339,7 @@ test("interrupting a pending source disposes the writer without finishing", asyn
   expect(free).toHaveBeenCalledTimes(1);
 });
 
-test.each(["source", "writeBatch", "finish"])(
+test.each(["source", "write", "finish"])(
   "a release defect does not replace the %s failure in the full Exit",
   async (stage) => {
     const primary = new Error(stage);
@@ -267,7 +356,7 @@ test.each(["source", "writeBatch", "finish"])(
     };
     const finish = vi.spyOn(WasmFastqWriter.prototype, "finish");
     if (stage === "finish") finish.mockImplementationOnce(fail);
-    if (stage === "writeBatch")
+    if (stage === "write")
       vi.spyOn(WasmFastqWriter.prototype, "write_batch").mockImplementationOnce(fail);
     const source = stage === "source" ? Stream.fail(primary) : Stream.fromIterable(expectedRows);
     const run = BackendService.use((backend) => backend.encodeFastqBatches(source, writeOptions));
@@ -286,7 +375,7 @@ test.each(["source", "writeBatch", "finish"])(
       expect(reasons).toContain(primary);
     } else {
       const boundary = reasons.find(Schema.is(BackendBoundaryError));
-      expect(boundary?.method).toBe(stage);
+      expect(boundary?.stage).toBe(stage);
       expect(boundary?.cause).toBe(primary);
     }
   }
@@ -303,7 +392,15 @@ test("WASM path writing fails before pulling input", async () => {
 
   const failure = await Effect.runPromise(Effect.flip(Effect.provide(program, layer)));
   expect(Schema.is(BackendUnavailableError)(failure)).toBe(true);
-  expect(failure).toMatchObject({ method: "writeFastqBatches" });
+  expect(failure).not.toHaveProperty("method");
   expect(pull).not.toHaveBeenCalled();
   expect(free).not.toHaveBeenCalled();
+});
+
+test("WASM rejects file destinations rather than silently encoding FASTA to memory", async () => {
+  const program = BackendService.use((backend) =>
+    backend.createFastaWriter("reads.fasta", false, 80)
+  );
+  const failure = await Effect.runPromise(program.pipe(Effect.flip, Effect.provide(layer)));
+  expect(failure).toBeInstanceOf(BackendUnavailableError);
 });

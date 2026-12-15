@@ -43,7 +43,7 @@ export declare class FastqWriter {
 }
 
 export declare class PairedFastqSequenceSorter {
-  static create(descending: boolean, memory: boolean, memoryBudget?: number | undefined | null, tempDir?: string | undefined | null): PairedFastqSequenceSorter
+  static create(descending: boolean, memory: boolean, memoryBudget?: number | undefined | null, tempDir?: string | undefined | null, spillCompression?: string | undefined | null): PairedFastqSequenceSorter
   /** Rejects overlapping push, finish and read calls before inspecting batch fields. */
   pushBatch(batch: PairBatch): Promise<void>
   finishInput(): Promise<void>
@@ -110,6 +110,7 @@ export interface FastqSequenceSorterConfig {
   order: string
   memoryBudget?: number
   tempDir?: string
+  spillCompression?: string
   dedup?: string
   memory: boolean
   fasta: boolean

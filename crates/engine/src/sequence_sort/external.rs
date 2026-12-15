@@ -1,11 +1,13 @@
 //! Select the `DryIce` run codecs once, keeping the batch worker codec-agnostic.
 
-use std::path::PathBuf;
+use std::io::Read;
 
-use dryice::{NameCodec, QualityCodec, SequenceCodec};
+use dryice::{BinnedQualityCodec, NameCodec, OmittedQualityCodec, RawQualityCodec, SequenceCodec};
 use spillover::{merge::MergeConfig, sorter::VisitSortedItems, Sorted, SortedItemsError};
 use spillover_bio::{
-    codec::RunCompatibleWith, sort::CompatibleWith, Builder, DryIceCodec, SeqRecord, SeqRecordView,
+    codec::DecodedRecord,
+    sort::{AdmissionError, CompatibleWith},
+    Builder, DryIceCodec, QualityPart, SeqRecordView, ValidationError,
 };
 
 use super::{
@@ -13,7 +15,7 @@ use super::{
     packed::PackedOrder,
     score::{ScoreOrder, StoredScoreOrder},
     sort_error, NameMode, RawOrder, RawSortBy, ScoreBy, SeqRecordArena, SortBy, SortFormat,
-    SortInput,
+    SortInput, SortOutputBatch, SortRecord, SpillOptions,
 };
 use crate::{fastq::FastqBatch, EngineError};
 
@@ -87,13 +89,13 @@ impl RunCodecs {
     }
 }
 
-/// Options for native external FASTQ sorting.
+/// Options for native external FASTA or FASTQ sorting.
 #[derive(Debug)]
-pub struct FastqSequenceSortOptions {
+pub struct ExternalSortOptions {
+    pub format: SortFormat,
     pub descending: bool,
     pub by: SortBy,
-    pub memory_budget: usize,
-    pub temp_dir: Option<PathBuf>,
+    pub spill: SpillOptions,
     pub codecs: RunCodecs,
 }
 
@@ -111,7 +113,7 @@ trait RunOutput {
 impl<S> RunOutput for Sorted<S>
 where
     S: VisitSortedItems,
-    S::Record: spillover_bio::SeqRecordParts,
+    S::Record: SortRecord,
     S::Error: std::error::Error + Send + Sync + 'static,
 {
     fn visit(self: Box<Self>, names: NameMode, visit: Visit<'_>) -> Result<(), EngineError> {
@@ -163,17 +165,59 @@ where
 /// Adapt a concrete keyed or unkeyed Spillover sorter to the two erased phases.
 /// The prepared output owns its merge resources and must not borrow the arena.
 macro_rules! erase_run {
-    ($sorter:expr) => {
+    ($builder:expr, $push_error:ident) => {
         Box::new(ConcreteRun::new(
-            $sorter,
-            |sorter, row| sorter.push(&row).map_err(sort_error),
+            $builder.build(),
+            |sorter, row| sorter.push(&row).map_err($push_error),
             |sorter| sorter.finish().map_err(sort_error),
         ))
     };
 }
 
+fn fasta_error(error: AdmissionError<ValidationError>) -> EngineError {
+    match error {
+        AdmissionError::Validation(reason) => invalid(format!("FASTA sort: {reason}")),
+        AdmissionError::Core(cause) => sort_error(cause),
+    }
+}
+
+// FASTA and FASTQ have different admission APIs. Keep the selected codec
+// concrete until the two run phases are erased.
+macro_rules! select_order {
+    ($builder:expr, $options:ident, $push_error:ident) => {{
+        let builder = $builder;
+        let descending = $options.descending;
+        match $options.by {
+            SortBy::Raw(by) => {
+                let order = RawOrder {
+                    by,
+                    descending,
+                    names: $options.codecs.names,
+                };
+                erase_run!(builder.sort_by_unkeyed(order), $push_error)
+            }
+            SortBy::Scored(by) => {
+                let order = StoredScoreOrder(ScoreOrder { descending, by });
+                erase_run!(builder.sort_by(order), $push_error)
+            }
+            SortBy::Illumina => erase_run!(
+                builder.sort_by(PackedOrder::<38> { descending }),
+                $push_error
+            ),
+            SortBy::PairedEnd => erase_run!(
+                builder.sort_by(PackedOrder::<64> { descending }),
+                $push_error
+            ),
+            SortBy::LongRead => erase_run!(
+                builder.sort_by(PackedOrder::<128> { descending }),
+                $push_error
+            ),
+        }
+    }};
+}
+
 /// An external sorter holding one arena loan for input and spilling.
-pub struct FastqSequenceSorter<'arena> {
+pub struct ExternalSequenceSorter<'arena> {
     runs: Box<dyn RunInput + 'arena>,
     input: SortInput,
 }
@@ -197,10 +241,10 @@ impl ExternalSortOutput {
     }
 }
 
-impl<'arena> FastqSequenceSorter<'arena> {
+impl<'arena> ExternalSequenceSorter<'arena> {
     /// Create a run sorter in caller-owned storage.
-    pub fn new(options: FastqSequenceSortOptions, arena: &'arena mut SeqRecordArena) -> Self {
-        let input = SortInput::new(SortFormat::Fastq, options.codecs.names);
+    pub fn new(options: ExternalSortOptions, arena: &'arena mut SeqRecordArena) -> Self {
+        let input = SortInput::new(options.format, options.codecs.names);
         let runs = options.build(arena);
         Self { runs, input }
     }
@@ -226,116 +270,82 @@ impl<'arena> FastqSequenceSorter<'arena> {
     }
 }
 
-impl FastqSequenceSortOptions {
+impl ExternalSortOptions {
     fn build(self, arena: &mut SeqRecordArena) -> Box<dyn RunInput + '_> {
         match self.codecs.sequence {
-            SequenceEncoding::Raw => self.select_quality(DryIceCodec::new(), arena),
-            SequenceEncoding::TwoBitExact => {
-                self.select_quality(DryIceCodec::new().two_bit_exact(), arena)
-            }
-            SequenceEncoding::TwoBitLossyN => {
-                self.select_quality(DryIceCodec::new().two_bit_lossy_n(), arena)
-            }
+            SequenceEncoding::Raw => self.select_names::<dryice::RawAsciiCodec>(arena),
+            SequenceEncoding::TwoBitExact => self.select_names::<dryice::TwoBitExactCodec>(arena),
+            SequenceEncoding::TwoBitLossyN => self.select_names::<dryice::TwoBitLossyNCodec>(arena),
         }
     }
 
-    fn select_quality<S>(
+    fn select_names<S: SequenceCodec + 'static>(
         self,
-        codec: DryIceCodec<S>,
         arena: &mut SeqRecordArena,
-    ) -> Box<dyn RunInput + '_>
-    where
-        S: SequenceCodec + Copy + 'static,
-        S: RunCompatibleWith<dryice::RawQualityCodec, dryice::RawNameCodec>
-            + RunCompatibleWith<dryice::RawQualityCodec, dryice::SplitNameCodec>
-            + RunCompatibleWith<dryice::RawQualityCodec, dryice::OmittedNameCodec>
-            + RunCompatibleWith<dryice::BinnedQualityCodec, dryice::RawNameCodec>
-            + RunCompatibleWith<dryice::BinnedQualityCodec, dryice::SplitNameCodec>
-            + RunCompatibleWith<dryice::BinnedQualityCodec, dryice::OmittedNameCodec>,
-    {
-        if self.codecs.binned_quality {
-            self.select_names(codec.binned_quality(), arena)
-        } else {
-            self.select_names(codec, arena)
-        }
-    }
-
-    fn select_names<S, Q>(
-        self,
-        codec: DryIceCodec<S, Q>,
-        arena: &mut SeqRecordArena,
-    ) -> Box<dyn RunInput + '_>
-    where
-        Q: QualityCodec + Copy + 'static,
-        S: SequenceCodec
-            + Copy
-            + 'static
-            + RunCompatibleWith<Q, dryice::RawNameCodec>
-            + RunCompatibleWith<Q, dryice::SplitNameCodec>
-            + RunCompatibleWith<Q, dryice::OmittedNameCodec>,
-    {
+    ) -> Box<dyn RunInput + '_> {
         match self.codecs.names {
-            NameMode::Raw => self.build_run(codec, arena),
-            NameMode::Split => self.build_run(codec.split_names(), arena),
-            NameMode::Omitted => self.build_run(codec.omit_names(), arena),
+            NameMode::Raw => self.build_run::<S, dryice::RawNameCodec>(arena),
+            NameMode::Split => self.build_run::<S, dryice::SplitNameCodec>(arena),
+            NameMode::Omitted => self.build_run::<S, dryice::OmittedNameCodec>(arena),
         }
     }
 
-    fn build_run<S, Q, N>(
+    fn build_run<S: SequenceCodec + 'static, N: NameCodec + 'static>(
         self,
-        codec: DryIceCodec<S, Q, N>,
         arena: &mut SeqRecordArena,
-    ) -> Box<dyn RunInput + '_>
-    where
-        S: RunCompatibleWith<Q, N> + Copy + 'static,
-        Q: QualityCodec + Copy + 'static,
-        N: NameCodec + Copy + 'static,
-    {
+    ) -> Box<dyn RunInput + '_> {
         let mut merge = MergeConfig::default();
-        merge.temp_dir = self.temp_dir;
-        let names = self.codecs.names;
-        let descending = self.descending;
+        merge.temp_dir = self.spill.temp_dir;
         let builder = Builder::new()
-            .measured_budget(self.memory_budget)
+            .measured_budget(self.spill.memory_budget)
             .merge_config(merge)
             .arena(arena);
 
-        match self.by {
-            SortBy::Raw(by) => erase_run!(builder
-                .sort_by_unkeyed(RawOrder {
-                    by,
-                    descending,
-                    names
-                })
-                .codec(codec)
-                .build()),
-            SortBy::Scored(by) => erase_run!(builder
-                .sort_by(StoredScoreOrder(ScoreOrder { descending, by }))
-                .codec(codec)
-                .build()),
-            SortBy::Illumina => erase_run!(builder
-                .sort_by(PackedOrder::<38> { descending })
-                .codec(codec)
-                .build()),
-            SortBy::PairedEnd => erase_run!(builder
-                .sort_by(PackedOrder::<64> { descending })
-                .codec(codec)
-                .build()),
-            SortBy::LongRead => erase_run!(builder
-                .sort_by(PackedOrder::<128> { descending })
-                .codec(codec)
-                .build()),
+        let codec = DryIceCodec::new().compression(self.spill.compression);
+        if self.format == SortFormat::Fasta {
+            // FASTA record sizes vary widely. Target one output batch of
+            // bytes rather than 4096 potentially very long sequences.
+            let fasta = codec
+                .fasta()
+                .with_block_bytes(SortOutputBatch::TARGET_BYTES)
+                .sequence_codec::<S>()
+                .name_codec::<N>();
+            return select_order!(builder.codec(fasta), self, fasta_error);
+        }
+
+        let fastq = codec.sequence_codec::<S>().name_codec::<N>();
+        if self.codecs.binned_quality {
+            select_order!(builder.codec(fastq.binned_quality()), self, sort_error)
+        } else {
+            select_order!(builder.codec(fastq), self, sort_error)
         }
     }
 }
 
-impl<
-        S: SequenceCodec + Copy + 'static,
-        Q: QualityCodec + Copy + 'static,
-        N: NameCodec + Copy + 'static,
-    > CompatibleWith<DryIceCodec<S, Q, N>> for RawOrder
+impl<S, Q, N, T> CompatibleWith<DryIceCodec<S, Q, N, T>> for RawOrder {}
+
+impl<R: Read, S: SequenceCodec, N: NameCodec, K> SortRecord
+    for DecodedRecord<R, S, RawQualityCodec, N, K>
 {
-    type Input = SeqRecord;
+    fn quality_column(&self) -> &[u8] {
+        self.quality()
+    }
+}
+
+impl<R: Read, S: SequenceCodec, N: NameCodec, K> SortRecord
+    for DecodedRecord<R, S, BinnedQualityCodec, N, K>
+{
+    fn quality_column(&self) -> &[u8] {
+        self.quality()
+    }
+}
+
+impl<R: Read, S: SequenceCodec, N: NameCodec, K> SortRecord
+    for DecodedRecord<R, S, OmittedQualityCodec, N, K>
+{
+    fn quality_column(&self) -> &[u8] {
+        &[]
+    }
 }
 
 fn invalid(message: impl Into<String>) -> EngineError {

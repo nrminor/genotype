@@ -9,18 +9,56 @@ pub use pair_codec::{PairBatch, PairedSequenceSorter};
 mod score;
 
 #[cfg(feature = "native-sequence-sort")]
-pub use external::{ExternalSortOutput, FastqSequenceSortOptions, FastqSequenceSorter, RunCodecs};
+pub use external::{ExternalSequenceSorter, ExternalSortOptions, ExternalSortOutput, RunCodecs};
 pub use memory::MemorySequenceSorter;
 
 use crate::{fastq::FastqBatch, validate_offsets, EngineError};
 use spillover::compare::Compare;
 use spillover::dedup::AdjacentDeduplicator;
 pub use spillover_bio::SeqRecordArena;
-use spillover_bio::{
-    sort::{in_memory::InMemory, CompatibleWith, RecordDedup, UnkeyedSequenceOrder},
-    SeqRecord, SeqRecordParts, SeqRecordView,
-};
-use std::cmp::Ordering;
+use spillover_bio::{codec::Compression, sort::RecordDedup, SeqRecordParts, SeqRecordView};
+use std::{cmp::Ordering, path::PathBuf};
+
+/// Settings shared by native single-record and paired temporary runs.
+#[derive(Debug)]
+pub struct SpillOptions {
+    pub memory_budget: usize,
+    pub temp_dir: Option<PathBuf>,
+    pub compression: Compression,
+}
+
+#[cfg(feature = "native-sequence-sort")]
+impl SpillOptions {
+    /// # Errors
+    /// An explicit budget must be positive and the compression backend must be known.
+    pub fn parse(
+        budget: Option<u32>,
+        temp_dir: Option<String>,
+        compression: Option<String>,
+    ) -> Result<Self, EngineError> {
+        if budget == Some(0) {
+            return Err(EngineError::InvalidArgument(
+                "memory budget must be positive".into(),
+            ));
+        }
+        let compression =
+            compression.map_or(Ok(Compression::Zstd), |value| match value.as_str() {
+                "zstd" => Ok(Compression::Zstd),
+                "lz4" => Ok(Compression::Lz4),
+                "snappy" => Ok(Compression::Snappy),
+                "none" => Ok(Compression::None),
+                other => Err(EngineError::InvalidArgument(format!(
+                    "unsupported spill compression: {other}"
+                ))),
+            })?;
+
+        Ok(Self {
+            memory_budget: budget.unwrap_or(1 << 30) as usize,
+            temp_dir: temp_dir.map(PathBuf::from),
+            compression,
+        })
+    }
+}
 
 /// Compare consecutive output records by only the selected fields.
 #[derive(Debug, Clone, Copy)]
@@ -107,16 +145,34 @@ impl SortBy {
     }
 }
 
+/// The packed batch has an empty quality column for FASTA. Keep the same
+/// comparison for arena views and decoded runs, including FASTQ quality ties.
+trait SortRecord: SeqRecordParts {
+    fn quality_column(&self) -> &[u8];
+
+    fn sequence_order(&self, other: &Self) -> Ordering {
+        self.sequence()
+            .cmp(other.sequence())
+            .then_with(|| self.quality_column().cmp(other.quality_column()))
+    }
+}
+
+impl<T: Copy> SortRecord for SeqRecordView<'_, T> {
+    fn quality_column(&self) -> &[u8] {
+        self.into_unchecked().quality()
+    }
+}
+
 struct RawOrder {
     by: RawSortBy,
     descending: bool,
     names: NameMode,
 }
 
-impl<R: SeqRecordParts + ?Sized> Compare<R> for RawOrder {
+impl<R: SortRecord + ?Sized> Compare<R> for RawOrder {
     fn compare(&self, a: &R, b: &R) -> Ordering {
         let cmp = match self.by {
-            RawSortBy::Sequence => UnkeyedSequenceOrder.compare(a, b),
+            RawSortBy::Sequence => a.sequence_order(b),
             RawSortBy::Length => a.sequence().len().cmp(&b.sequence().len()),
             RawSortBy::Id => {
                 let a = self.names.definition(a.name()).map(|fields| fields.0);
@@ -130,10 +186,6 @@ impl<R: SeqRecordParts + ?Sized> Compare<R> for RawOrder {
             cmp
         }
     }
-}
-
-impl CompatibleWith<InMemory> for RawOrder {
-    type Input = SeqRecord;
 }
 
 impl DedupBy {
@@ -314,7 +366,7 @@ impl SortInput {
 }
 
 fn output_fields(
-    record: &(impl SeqRecordParts + ?Sized),
+    record: &(impl SortRecord + ?Sized),
     names: NameMode,
 ) -> Result<[&[u8]; 4], EngineError> {
     let (id, description) = if names.is_omitted() {
@@ -324,7 +376,7 @@ fn output_fields(
             EngineError::InvalidArgument("sequence sort: invalid stored definition".into())
         })?
     };
-    Ok([id, description, record.sequence(), record.quality()])
+    Ok([id, description, record.sequence(), record.quality_column()])
 }
 
 fn sort_error(error: impl std::error::Error + Send + Sync + 'static) -> EngineError {
@@ -436,12 +488,12 @@ mod tests {
         for descending in [false, true] {
             let prepared = {
                 let mut arena = SeqRecordArena::new();
-                let mut sorter = FastqSequenceSorter::new(
-                    FastqSequenceSortOptions {
+                let mut sorter = ExternalSequenceSorter::new(
+                    ExternalSortOptions {
+                        format: SortFormat::Fastq,
                         descending,
                         by: SortBy::Raw(RawSortBy::Sequence),
-                        memory_budget: 1,
-                        temp_dir: None,
+                        spill: SpillOptions::parse(Some(1), None, None)?,
                         codecs: RunCodecs::default(),
                     },
                     &mut arena,

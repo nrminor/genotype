@@ -1,7 +1,6 @@
 use std::{cmp::Ordering, convert::Infallible};
 
-#[cfg(feature = "native-sequence-sort")]
-use dryice::{NameCodec, QualityCodec, SequenceCodec};
+use super::SortRecord;
 #[cfg(feature = "native-sequence-sort")]
 use spillover::key::{EstimateKeyMemory, KeyMemory};
 use spillover::{
@@ -9,11 +8,9 @@ use spillover::{
     key::{DeriveKey, KeyedOrder},
     InMemoryBuilder,
 };
-use spillover_bio::{
-    key::PackedSequenceKey, sort::UnkeyedSequenceOrder, SeqRecordParts, SeqRecordView,
-};
+use spillover_bio::{key::PackedSequenceKey, SeqRecordParts, SeqRecordView};
 #[cfg(feature = "native-sequence-sort")]
-use spillover_bio::{sort::CompatibleWith, DryIceCodec, SeqRecord};
+use spillover_bio::{sort::CompatibleWith, DryIceCodec};
 
 #[derive(Clone, Copy)]
 pub(super) struct PackedOrder<const N: usize> {
@@ -43,10 +40,10 @@ impl<const N: usize, R: SeqRecordParts + ?Sized> DeriveKey<R> for PackedOrder<N>
     }
 }
 
-impl<const N: usize, R: SeqRecordParts + ?Sized> Compare<R> for PackedOrder<N> {
+impl<const N: usize, R: SortRecord + ?Sized> Compare<R> for PackedOrder<N> {
     // The keyed sorter calls this only to break ties between equal stored keys.
     fn compare(&self, a: &R, b: &R) -> Ordering {
-        self.direction(UnkeyedSequenceOrder.compare(a, b))
+        self.direction(a.sequence_order(b))
     }
 }
 
@@ -58,15 +55,7 @@ impl<const N: usize, R> EstimateKeyMemory<R> for PackedOrder<N> {
 }
 
 #[cfg(feature = "native-sequence-sort")]
-impl<
-        const N: usize,
-        S: SequenceCodec + Copy + 'static,
-        Q: QualityCodec + Copy + 'static,
-        H: NameCodec + Copy + 'static,
-    > CompatibleWith<DryIceCodec<S, Q, H>> for PackedOrder<N>
-{
-    type Input = SeqRecord;
-}
+impl<const N: usize, S, Q, H, T> CompatibleWith<DryIceCodec<S, Q, H, T>> for PackedOrder<N> {}
 
 struct ByPacked<const N: usize>(PackedOrder<N>);
 
@@ -82,15 +71,12 @@ impl<const N: usize> Compare<(PackedSequenceKey<N>, SeqRecordView<'_>)> for ByPa
     }
 }
 
-pub(super) fn sort<const N: usize>(
-    input: Vec<SeqRecordView<'_>>,
+pub(super) fn sort<'a, const N: usize>(
+    input: impl Iterator<Item = SeqRecordView<'a>>,
     descending: bool,
-) -> impl Iterator<Item = SeqRecordView<'_>> {
+) -> impl Iterator<Item = SeqRecordView<'a>> {
     let order = PackedOrder::<N> { descending };
-    let records = input
-        .into_iter()
-        .map(|row| (order.derive_key(&row), row))
-        .collect();
+    let records = input.map(|row| (order.derive_key(&row), row)).collect();
     InMemoryBuilder::new()
         .sort_by(ByPacked(order))
         .build_from(records)

@@ -239,7 +239,7 @@ export const createFastaReaderFromPath = (path: string) =>
 export const createFastaReaderFromBytes = (bytes: Uint8Array) =>
   backendRuntime.runPromise(BackendService.use((b) => b.createFastaReaderFromBytes(bytes)));
 
-/** Create a native FASTQ sequence sorter. */
+/** Create a FASTA or FASTQ sequence sorter. */
 export const createFastqSequenceSorter = (options: FastqSequenceSortOptions) =>
   backendRuntime.runPromise(BackendService.use((b) => b.createFastqSequenceSorter(options)));
 

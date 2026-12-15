@@ -9,7 +9,6 @@ use std::{
     task::{Context, Poll, Waker},
 };
 
-use spillover::sorter::{BufferError, ChunkBuffer, StageInput};
 use spillover_bio::{InMemoryBuilder, SeqRecordArena, SeqRecordView};
 
 use super::{
@@ -181,18 +180,14 @@ impl MemorySortTraversal {
             loop {
                 match self.receive().await {
                     Command::Push(batch) => {
-                        input.push_batch(&batch, |row| {
-                            arena
-                                .insert(&row, |_, _| Ok::<(), BufferError>(()))
-                                .map_err(sort_error)
-                        })?;
+                        input.push_batch(&batch, |row| arena.push(&row).map_err(sort_error))?;
                     }
                     Command::Finish => break,
                     Command::Read(_) => return Err(invalid("input has not finished")),
                 }
             }
         }
-        let records = (&mut arena).items();
+        let records = arena.reads();
         let descending = self.descending;
         match self.by {
             SortBy::Raw(by) => {
@@ -202,17 +197,14 @@ impl MemorySortTraversal {
                         descending,
                         names: NameMode::Raw,
                     })
-                    .build_from(records)
+                    .build_from(records.collect())
                     .finish()
                     .map(infallible);
                 self.drain(output).await
             }
             SortBy::Scored(by) => {
                 let order = ScoreOrder { descending, by };
-                let scored = records
-                    .into_iter()
-                    .map(|row| (order.score(&row), row))
-                    .collect();
+                let scored = records.map(|row| (order.score(&row), row)).collect();
                 let output = spillover::InMemoryBuilder::new()
                     .sort_by(order)
                     .build_from(scored)

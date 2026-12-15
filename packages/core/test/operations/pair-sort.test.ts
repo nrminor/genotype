@@ -14,12 +14,17 @@ const read = (id: string, sequence: string, description?: string) =>
     description,
   });
 
-test("sorts complete pairs and both suffix-free orphan slots", async () => {
+test.each([
+  { mode: "memory" },
+  { memoryBudget: 1, spillCompression: "zstd" },
+  { memoryBudget: 1, spillCompression: "lz4" },
+  { memoryBudget: 1, spillCompression: "snappy" },
+  { memoryBudget: 1, spillCompression: "none" },
+] as const)("sorts complete pairs and both suffix-free orphan slots (%j)", async (options) => {
   const r1 = SeqOps.from([read("z", "T"), read("p", "C", "")]);
   const r2 = SeqOps.from([read("a", "A"), read("p", "G")]);
   const actual = [];
-  for await (const pair of r1.pairs(r2, { onUnpaired: "keep" }).sort({ mode: "memory" }))
-    actual.push(pair);
+  for await (const pair of r1.pairs(r2, { onUnpaired: "keep" }).sort(options)) actual.push(pair);
   expect(actual.map((p) => p.id)).toEqual(["a", "p", "z"]);
   expect(actual[0]!.r1).toBeUndefined();
   expect(actual[0]!.r2!.id).toBe("a");
@@ -36,16 +41,23 @@ test("complete sorted pairs retain merge", async () => {
   expect(result).toHaveLength(2);
 });
 
-test("native external spill preserves exact order and descending direction", async () => {
-  const left = SeqOps.from([read("z", "A"), read("a", "A"), read("x", "A")]);
-  const right = SeqOps.from([] as ReturnType<typeof read>[]);
-  const result = [];
-  for await (const pair of left
-    .pairs(right, { onUnpaired: "keep" })
-    .sort({ mode: "external", memoryBudget: 1, order: "desc" }))
-    result.push(pair);
-  expect(result.map((p) => p.id)).toEqual(["z", "x", "a"]);
-});
+test.each(["asc", "desc"] as const)(
+  "breaks external pair ties by quality before names (%s)",
+  async (order) => {
+    const high = createFastqRecord({
+      id: "a",
+      sequence: "C",
+      quality: "I",
+      qualityEncoding: "phred33",
+    });
+    const left = SeqOps.from([read("z", "A"), read("a", "A"), read("x", "A")]);
+    const right = SeqOps.from([read("z", "C"), high, read("x", "C")]);
+    const result = [];
+    for await (const pair of left.pairs(right).sort({ mode: "external", memoryBudget: 1, order }))
+      result.push(pair.id);
+    expect(result).toEqual(order === "asc" ? ["x", "z", "a"] : ["a", "z", "x"]);
+  }
+);
 
 test("preserves original IDs, empty descriptions, and per-mate quality encoding", async () => {
   const left = createFastqRecord({

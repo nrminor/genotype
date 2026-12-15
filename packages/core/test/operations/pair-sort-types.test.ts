@@ -10,6 +10,9 @@ test("paired sort exposes only valid capabilities", () => {
     ]);
     const fa = SeqOps.from([createFastaRecord({ id: "x", sequence: "A" })]);
     fq.pairs(fq).sort().merge();
+    fq.pairs(fq).sort({ spillCompression: "lz4" }).merge();
+    // @ts-expect-error memory sorting has no temporary runs
+    fq.pairs(fq).sort({ mode: "memory", spillCompression: "none" });
     const mixed = fq.pairs(fq, { onUnpaired: "keep" }).sort();
     // @ts-expect-error mixed streams cannot merge
     mixed.merge();

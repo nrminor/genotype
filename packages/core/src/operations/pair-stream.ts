@@ -15,11 +15,12 @@ import {
   backendRuntime,
   createPairedSequenceSorter,
 } from "@genotype-ts/core/backend/service";
-import type {
-  FastqBatch,
-  PairBatch,
-  PairSortOptions,
-  PairedSequenceSorterHandle,
+import {
+  type FastqBatch,
+  type PairBatch,
+  type PairSortOptions,
+  type PairedSequenceSorterHandle,
+  spillCompressions,
 } from "@genotype-ts/core/backend/types";
 import { createFastqRecord } from "@genotype-ts/core/constructors";
 import { GenotypeString, genotypeStringInternal } from "@genotype-ts/core/genotype-string";
@@ -441,20 +442,19 @@ export async function* sortPairs(
 ): AsyncGenerator<PairWithOrphan<FastqSequence>> {
   if (options.mode !== undefined && options.mode !== "memory" && options.mode !== "external")
     throw new TypeError("invalid paired sort mode");
-  if (
-    options.mode === "memory" &&
-    (options.memoryBudget !== undefined || options.tempDir !== undefined)
-  )
+  const { spillCompression } = options;
+  if (spillCompression !== undefined && !spillCompressions.includes(spillCompression))
+    throw new TypeError("invalid paired sort spillCompression");
+  const spillSettings =
+    options.memoryBudget !== undefined ||
+    options.tempDir !== undefined ||
+    spillCompression !== undefined;
+  if (options.mode === "memory" && spillSettings)
     throw new TypeError("memory sorting does not accept spill settings");
   const kind = await backendRuntime.runPromise(
     BackendService.use((service) => Effect.succeed(service.kind))
   );
-  if (
-    kind === "wasm" &&
-    (options.mode === "external" ||
-      options.memoryBudget !== undefined ||
-      options.tempDir !== undefined)
-  )
+  if (kind === "wasm" && (options.mode === "external" || spillSettings))
     throw new TypeError("WASM paired sorting does not support external mode or spill settings");
   if (options.order !== undefined && options.order !== "asc" && options.order !== "desc")
     throw new TypeError("invalid paired sort order");

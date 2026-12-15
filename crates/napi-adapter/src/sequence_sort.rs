@@ -1,9 +1,8 @@
-//! Node/Bun bindings for the native FASTQ sorter.
+//! Node/Bun bindings for the native FASTA and FASTQ sorter.
 
 use std::{
     cell::RefCell,
     collections::HashMap,
-    path::PathBuf,
     rc::Rc,
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -15,8 +14,9 @@ use std::{
 use genotype_engine::{
     fastq::FastqBatch as EngineBatch,
     sequence_sort::{
-        AdjacentRecords, DedupBy, FastqSequenceSortOptions, FastqSequenceSorter as EngineSorter,
+        AdjacentRecords, DedupBy, ExternalSequenceSorter, ExternalSortOptions,
         MemorySequenceSorter, RunCodecs, SeqRecordArena, SortBy, SortFormat, SortOutputBatch,
+        SpillOptions,
     },
     EngineError,
 };
@@ -219,6 +219,7 @@ pub struct FastqSequenceSorterConfig {
     pub order: String,
     pub memory_budget: Option<u32>,
     pub temp_dir: Option<String>,
+    pub spill_compression: Option<String>,
     pub dedup: Option<String>,
     pub memory: bool,
     pub fasta: bool,
@@ -235,7 +236,7 @@ enum SortPlan {
         dedup: Option<DedupBy>,
     },
     External {
-        options: FastqSequenceSortOptions,
+        options: ExternalSortOptions,
         dedup: Option<DedupBy>,
     },
 }
@@ -263,6 +264,7 @@ impl FastqSequenceSorterConfig {
             order,
             memory_budget,
             temp_dir,
+            spill_compression,
             dedup,
             memory,
             fasta,
@@ -284,12 +286,19 @@ impl FastqSequenceSorterConfig {
         } else {
             SortFormat::Fastq
         };
-        if format == SortFormat::Fasta && !memory {
+        if fasta
+            && (quality_encoding.is_some() || codec.as_ref().is_some_and(|c| c.quality.is_some()))
+        {
             return Err(Error::from_reason(
-                "[validation] external sorting does not support FASTA",
+                "[validation] FASTA sorting does not accept a quality encoding or codec",
             ));
         }
-        if memory && (memory_budget.is_some() || temp_dir.is_some() || codec.is_some()) {
+        if memory
+            && (memory_budget.is_some()
+                || temp_dir.is_some()
+                || codec.is_some()
+                || spill_compression.is_some())
+        {
             return Err(Error::from_reason(
                 "[validation] memory sorting does not accept external spill settings",
             ));
@@ -328,12 +337,13 @@ impl FastqSequenceSorterConfig {
             RunCodecs::default()
         };
         Ok(SortPlan::External {
-            options: FastqSequenceSortOptions {
+            options: ExternalSortOptions {
+                format,
                 descending,
                 by,
                 codecs,
-                memory_budget: memory_budget.unwrap_or(1024 * 1024 * 1024) as usize,
-                temp_dir: temp_dir.map(PathBuf::from),
+                spill: SpillOptions::parse(memory_budget, temp_dir, spill_compression)
+                    .map_err(|error| engine_error_to_napi(&error))?,
             },
             dedup,
         })
@@ -532,12 +542,12 @@ impl SortWorker {
 
     fn run_external(
         &self,
-        options: FastqSequenceSortOptions,
+        options: ExternalSortOptions,
         dedup: Option<DedupBy>,
     ) -> Result<Option<EngineBatch>, EngineError> {
         let output = {
             let mut arena = SeqRecordArena::new();
-            let mut sorter = EngineSorter::new(options, &mut arena);
+            let mut sorter = ExternalSequenceSorter::new(options, &mut arena);
 
             self.receive_input(|batch| {
                 sorter.push_batch(&batch)?;

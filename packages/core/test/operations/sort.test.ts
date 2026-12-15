@@ -196,6 +196,33 @@ describe("SortProcessor", () => {
     });
   });
 
+  test.each([
+    ["sequence-illumina", 152],
+    ["sequence-paired-end", 256],
+    ["sequence-long-read", 512],
+  ] as const)("memory and spill agree at the %s prefix cutoff", async (by, width) => {
+    // N packs like A before the cutoff, but follows C in the raw suffix.
+    const prefix = "A".repeat(width - 1);
+    const read = (id: string, suffix: string, quality: string) =>
+      createFastq(id, prefix + suffix, quality.repeat(width + 1));
+    const records = [
+      read("packed", "CA", "!"),
+      read("high", "NC", "I"),
+      read("raw", "NN", "!"),
+      read("low", "NC", "!"),
+    ];
+    const ascending = ["low", "high", "raw", "packed"];
+    for (const order of ["asc", "desc"] as const) {
+      const sort = (options: SortOptions) =>
+        seqops(toAsyncIterable(records))
+          .sort({ ...options, by, order })
+          .collect();
+      const expected = order === "asc" ? ascending : [...ascending].reverse();
+      expect((await sort({ mode: "memory" })).map((row) => row.id)).toEqual(expected);
+      expect((await sort({ memoryBudget: 1 })).map((row) => row.id)).toEqual(expected);
+    }
+  });
+
   describe("native exact FASTQ sorting", () => {
     test.each(["memory", "external"] as const)(
       "enforces input and output phases without poisoning the sorter (%s)",

@@ -14,9 +14,8 @@ use std::{
 use genotype_engine::{
     fastq::FastqBatch as EngineBatch,
     sequence_sort::{
-        AdjacentRecords, DedupBy, ExternalSequenceSorter, ExternalSortOptions,
-        MemorySequenceSorter, RunCodecs, SeqRecordArena, SortBy, SortFormat, SortOutputBatch,
-        SpillOptions,
+        AdjacentRecords, DedupBy, ExternalSortBatches, ExternalSortOptions, MemorySequenceSorter,
+        RunCodecs, SortBy, SortFormat, SortOutputBatch, SpillOptions,
     },
     EngineError,
 };
@@ -545,24 +544,14 @@ impl SortWorker {
         options: ExternalSortOptions,
         dedup: Option<DedupBy>,
     ) -> Result<Option<EngineBatch>, EngineError> {
-        let output = {
-            let mut arena = SeqRecordArena::new();
-            let mut sorter = ExternalSequenceSorter::new(options, &mut arena);
-
-            self.receive_input(|batch| {
-                sorter.push_batch(&batch)?;
-                self.lock().input_storage = Some(batch);
-                Ok(())
-            })?;
-
-            sorter.begin_output()?
+        let mut batches = WorkerBatches {
+            worker: self,
+            dedup: dedup.map(AdjacentRecords::new),
+            batch: SortOutputBatch::default(),
+            limit: 0,
         };
-
-        self.acknowledge_finish()?;
-
-        let mut drain = ExternalBatchDrain::new(self, dedup);
-        output.visit(|fields| drain.accept(fields))?;
-        Ok(drain.remaining())
+        options.run(&mut batches)?;
+        Ok(batches.batch.into_batch())
     }
 
     // The worker owns the input protocol; the destination owns batch storage.
@@ -612,24 +601,30 @@ impl SortWorker {
     }
 }
 
-struct ExternalBatchDrain<'a> {
+struct WorkerBatches<'a> {
     worker: &'a SortWorker,
     dedup: Option<AdjacentRecords>,
     batch: SortOutputBatch,
     limit: u32,
 }
 
-impl<'a> ExternalBatchDrain<'a> {
-    fn new(worker: &'a SortWorker, dedup: Option<DedupBy>) -> Self {
-        Self {
-            worker,
-            dedup: dedup.map(AdjacentRecords::new),
-            batch: SortOutputBatch::default(),
-            limit: 0,
-        }
+impl ExternalSortBatches for WorkerBatches<'_> {
+    fn feed(
+        &mut self,
+        push: &mut dyn FnMut(&EngineBatch) -> Result<(), EngineError>,
+    ) -> Result<(), EngineError> {
+        self.worker.receive_input(|batch| {
+            push(&batch)?;
+            self.worker.lock().input_storage = Some(batch);
+            Ok(())
+        })
     }
 
-    fn accept(&mut self, fields: [&[u8]; 4]) -> Result<(), EngineError> {
+    fn ready(&mut self) -> Result<(), EngineError> {
+        self.worker.acknowledge_finish()
+    }
+
+    fn emit(&mut self, fields: [&[u8]; 4]) -> Result<(), EngineError> {
         self.worker.check_open()?;
         if self
             .dedup
@@ -655,7 +650,9 @@ impl<'a> ExternalBatchDrain<'a> {
         }
         Ok(())
     }
+}
 
+impl WorkerBatches<'_> {
     fn publish_batch(&mut self) -> Result<(), EngineError> {
         let batch = std::mem::take(&mut self.batch)
             .into_batch()
@@ -663,9 +660,5 @@ impl<'a> ExternalBatchDrain<'a> {
         self.worker.publish(Some(batch))?;
         self.limit = 0;
         Ok(())
-    }
-
-    fn remaining(self) -> Option<EngineBatch> {
-        self.batch.into_batch()
     }
 }

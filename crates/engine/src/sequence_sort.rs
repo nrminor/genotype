@@ -9,13 +9,12 @@ pub use pair_codec::{PairBatch, PairedSequenceSorter};
 mod score;
 
 #[cfg(feature = "native-sequence-sort")]
-pub use external::{ExternalSequenceSorter, ExternalSortOptions, ExternalSortOutput, RunCodecs};
+pub use external::{ExternalSortBatches, ExternalSortOptions, RunCodecs};
 pub use memory::MemorySequenceSorter;
 
 use crate::{fastq::FastqBatch, validate_offsets, EngineError};
 use spillover::compare::Compare;
 use spillover::dedup::AdjacentDeduplicator;
-pub use spillover_bio::SeqRecordArena;
 use spillover_bio::{codec::Compression, sort::RecordDedup, SeqRecordParts, SeqRecordView};
 use std::{cmp::Ordering, path::PathBuf};
 
@@ -310,11 +309,6 @@ impl SortInput {
         }
     }
 
-    #[cfg(feature = "native-sequence-sort")]
-    fn into_name_mode(self) -> NameMode {
-        self.names
-    }
-
     fn push_batch(
         &mut self,
         batch: &FastqBatch,
@@ -468,65 +462,60 @@ fn split_definition(bytes: &[u8]) -> Option<(&[u8], &[u8])> {
 mod tests {
     use super::*;
 
-    fn row(id: &[u8], description: &[u8], sequence: &[u8], quality: &[u8]) -> FastqBatch {
-        let offsets = |field: &[u8]| vec![0, u32::try_from(field.len()).expect("fixture length")];
-        FastqBatch {
-            count: 1,
-            name_data: id.to_vec(),
-            name_offsets: offsets(id),
-            description_data: description.to_vec(),
-            description_offsets: offsets(description),
-            sequence_data: sequence.to_vec(),
-            sequence_offsets: offsets(sequence),
-            quality_data: quality.to_vec(),
-            quality_offsets: offsets(quality),
+    const LOWERCASE: [&[u8]; 4] = [b"lowercase", b"read description", b"a", b"I"];
+    const LOW: [&[u8]; 4] = [b"uppercase", b"", b"C", b"!"];
+    const HIGH: [&[u8]; 4] = [b"same sequence", b"", b"C", b"I"];
+
+    #[derive(Default)]
+    struct Batches {
+        ready: bool,
+        output: Vec<[Vec<u8>; 4]>,
+    }
+
+    impl ExternalSortBatches for Batches {
+        fn feed(
+            &mut self,
+            push: &mut dyn FnMut(&FastqBatch) -> Result<(), EngineError>,
+        ) -> Result<(), EngineError> {
+            assert!(!self.ready);
+            for fields in [LOWERCASE, HIGH, LOW] {
+                let mut batch = FastqBatch::empty();
+                batch.push_row(fields)?;
+                push(&batch)?;
+            }
+            Ok(())
+        }
+
+        fn ready(&mut self) -> Result<(), EngineError> {
+            assert!(!self.ready);
+            self.ready = true;
+            Ok(())
+        }
+
+        fn emit(&mut self, fields: [&[u8]; 4]) -> Result<(), EngineError> {
+            assert!(self.ready);
+            self.output.push(fields.map(<[u8]>::to_vec));
+            Ok(())
         }
     }
 
     #[test]
     fn sorts_original_sequence_bytes_across_batches() -> Result<(), EngineError> {
         for descending in [false, true] {
-            let prepared = {
-                let mut arena = SeqRecordArena::new();
-                let mut sorter = ExternalSequenceSorter::new(
-                    ExternalSortOptions {
-                        format: SortFormat::Fastq,
-                        descending,
-                        by: SortBy::Raw(RawSortBy::Sequence),
-                        spill: SpillOptions::parse(Some(1), None, None)?,
-                        codecs: RunCodecs::default(),
-                    },
-                    &mut arena,
-                );
-                sorter.push_batch(&row(b"lowercase", b"read description", b"a", b"I"))?;
-                sorter.push_batch(&row(b"uppercase", b"", b"C", b"!"))?;
-                sorter.push_batch(&row(b"same sequence", b"", b"C", b"I"))?;
-                sorter.begin_output()?
-            };
-            let mut output = Vec::new();
-            prepared.visit(|fields| {
-                output.push(fields.map(<[u8]>::to_vec));
-                Ok(())
-            })?;
-            let mut expected = vec![
-                [b"uppercase".to_vec(), vec![], b"C".to_vec(), b"!".to_vec()],
-                [
-                    b"same sequence".to_vec(),
-                    vec![],
-                    b"C".to_vec(),
-                    b"I".to_vec(),
-                ],
-                [
-                    b"lowercase".to_vec(),
-                    b"read description".to_vec(),
-                    b"a".to_vec(),
-                    b"I".to_vec(),
-                ],
-            ];
+            let mut batches = Batches::default();
+            ExternalSortOptions {
+                format: SortFormat::Fastq,
+                descending,
+                by: SortBy::Raw(RawSortBy::Sequence),
+                spill: SpillOptions::parse(Some(1), None, None)?,
+                codecs: RunCodecs::default(),
+            }
+            .run(&mut batches)?;
+            let mut expected = [LOW, HIGH, LOWERCASE].map(|fields| fields.map(<[u8]>::to_vec));
             if descending {
                 expected.reverse();
             }
-            assert_eq!(output, expected);
+            assert_eq!(batches.output, expected);
         }
         Ok(())
     }

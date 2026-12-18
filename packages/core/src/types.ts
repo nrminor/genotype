@@ -10,13 +10,15 @@ import { type } from "arktype";
 import {
   ChromosomeNamingError,
   GenomicCoordinateError,
-  QualityError,
   ResourceLimitError,
   SecurityPathError,
   SequenceError,
   ValidationError,
 } from "./errors";
 import { GenotypeString } from "./genotype-string";
+import type { QualityEncodingSchema } from "./internal/fastq-record";
+export { FastqSequenceSchema, QualitySchema } from "./internal/fastq-record";
+export type { FastqSequence } from "./internal/fastq-record";
 
 /**
  * ArkType validators that accept both plain strings and GenotypeString.
@@ -73,7 +75,7 @@ export const QualityEncoding = {
 /**
  * Type for quality encoding values
  */
-export type QualityEncoding = (typeof QualityEncoding)[keyof typeof QualityEncoding];
+export type QualityEncoding = typeof QualityEncodingSchema.Type;
 
 /**
  * A sequence record that carries per-base quality scores.
@@ -105,7 +107,6 @@ export interface FASTXSequence extends AbstractSequence {
     readonly gcContent?: number;
     readonly hasAmbiguousBases?: boolean;
     readonly hasGaps?: boolean;
-    readonly hasLowQuality?: boolean;
   };
 }
 
@@ -117,36 +118,6 @@ export interface FastaSequence extends FASTXSequence {
   readonly format: "fasta";
   /** GC content ratio (0.0 to 1.0) */
   readonly gcContent?: number;
-}
-
-/**
- * FASTQ sequence with quality scores and statistics
- * Format: @id description\nsequence\n+\nquality
- *
- * Extends both AbstractSequence (for the operations pipeline) and
- * QualityScoreBearing (for quality-aware operations shared with
- * alignment records). The stats field is carried over from
- * FASTXSequence for backward compatibility.
- */
-export interface FastqSequence extends AbstractSequence, QualityScoreBearing {
-  readonly format: "fastq";
-  /** Computed sequence statistics */
-  readonly stats?: {
-    readonly length: number;
-    readonly gcContent?: number;
-    readonly hasAmbiguousBases?: boolean;
-    readonly hasGaps?: boolean;
-    readonly hasLowQuality?: boolean;
-  };
-  /** Parsed numeric quality scores (lazy-loaded) */
-  readonly qualityScores?: number[];
-  /** Computed quality statistics */
-  readonly qualityStats?: {
-    readonly mean: number;
-    readonly min: number;
-    readonly max: number;
-    readonly lowQualityBases: number;
-  };
 }
 
 /**
@@ -585,30 +556,6 @@ export const SequenceSchema = type("string").pipe((seq: string) => {
 });
 
 /**
- * Quality score validation with encoding-aware constraints
- */
-export const QualitySchema = type({
-  quality: "string>0",
-  encoding: '"phred33"|"phred64"|"solexa"',
-}).pipe(({ quality, encoding }) => {
-  const minChar = encoding === "phred33" ? 33 : 64;
-  const maxChar = encoding === "phred33" ? 126 : 126;
-
-  for (let i = 0; i < quality.length; i++) {
-    const ascii = quality.charCodeAt(i);
-    if (ascii < minChar || ascii > maxChar) {
-      throw new QualityError(
-        `Invalid quality character '${quality[i]}' (ASCII ${ascii}) for ${encoding}`,
-        undefined,
-        encoding
-      );
-    }
-  }
-
-  return quality;
-});
-
-/**
  * ArkType branded coordinate types for compile-time and runtime safety
  * Prevents mixing 0-based (BED) and 1-based (GTF) coordinate systems
  * Single source of truth using ArkType's branded type syntax
@@ -716,54 +663,6 @@ export const FastaSequenceSchema = type({
       gcContent,
       hasAmbiguousBases: /[RYSWKMBDHVN]/.test(fasta.sequence),
       hasGaps: /[-.*]/.test(fasta.sequence),
-    },
-  };
-});
-
-/**
- * FASTQ sequence schema with quality validation
- */
-export const FastqSequenceSchema = type({
-  format: '"fastq"',
-  id: SequenceIdSchema,
-  "description?": "string | undefined",
-  sequence: SequenceSchema,
-  quality: "string",
-  qualityEncoding: '"phred33"|"phred64"|"solexa"',
-  "qualityScores?": "number[] | undefined",
-  length: "number>=0",
-  "lineNumber?": "number>0",
-}).pipe((fastq) => {
-  // Validate sequence and quality lengths match
-  if (fastq.sequence.length !== fastq.quality.length) {
-    throw new QualityError(
-      `Sequence/quality length mismatch: seq=${fastq.sequence.length}, qual=${fastq.quality.length}`,
-      fastq.id,
-      fastq.qualityEncoding
-    );
-  }
-
-  // Validate quality string against encoding
-  QualitySchema({ quality: fastq.quality, encoding: fastq.qualityEncoding });
-
-  // Calculate quality statistics if scores provided
-  let qualityStats = {};
-  if (fastq.qualityScores) {
-    const scores = fastq.qualityScores;
-    qualityStats = {
-      mean: scores.reduce((a, b) => a + b, 0) / scores.length,
-      min: Math.min(...scores),
-      max: Math.max(...scores),
-      lowQualityBases: scores.filter((s) => s < 20).length,
-    };
-  }
-
-  return {
-    ...fastq,
-    qualityStats,
-    stats: {
-      length: fastq.sequence.length,
-      hasLowQuality: fastq.qualityScores ? fastq.qualityScores.some((s) => s < 20) : false,
     },
   };
 });

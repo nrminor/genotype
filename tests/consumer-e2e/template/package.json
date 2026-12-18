@@ -11,7 +11,9 @@
     "runtime:engine-wasm": "node runtime-engine-wasm.ts",
     "check": "pnpm run typecheck && pnpm run runtime:tabular && pnpm run runtime:parquet"
   },
-  "dependencies": {},
+  "dependencies": {
+    "effect": "4.1.7"
+  },
   "devDependencies": {
     "@types/node": "^22.19.15",
     "typescript": "7.0.2"

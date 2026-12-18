@@ -9,14 +9,10 @@
  */
 
 import { type } from "arktype";
-import { Effect } from "effect";
+import { Effect, Predicate, Schema } from "effect";
 import { BackendService, backendLayer } from "@genotype-ts/core/backend/service";
 import { CustomColumnError } from "./errors";
-import {
-  convertRecordToSequence,
-  createFastaRecord,
-  createFastqRecord,
-} from "@genotype-ts/core/constructors";
+import { convertRecordToSequence } from "@genotype-ts/core/constructors";
 import { FileError, ParseError } from "@genotype-ts/core/errors";
 import {
   CSVParser,
@@ -54,6 +50,7 @@ import {
   sequenceAlphabet,
 } from "@genotype-ts/core/operations/core/calculations";
 import { hashMD5 } from "@genotype-ts/core/operations/core/hashing";
+import { requireFastqFields } from "./internal/fastq-dsv";
 
 /** Default columns if none specified */
 const DEFAULT_COLUMNS = ["id", "sequence", "length"] as const;
@@ -612,21 +609,31 @@ export class TabularOps<Columns extends readonly (ColumnId | string)[]> {
     for await (const row of this.source) {
       // Extract values from row using standard column names
       const id = String(getRowValue(row, "id") ?? "");
-      const sequenceValue = getRowValue(row, "sequence") ?? "";
+      const sequenceValue = getRowValue(row, "sequence");
+      if (Predicate.isNullish(sequenceValue)) {
+        throw new ParseError(`Missing required fields (id, sequence) in row`, "fx2tab");
+      }
       const sequence = String(sequenceValue);
-      const descValue = getRowValue(row, "description");
-      const description = descValue ? String(descValue) : undefined;
-      const qualValue = getRowValue(row, "quality");
-      const quality = qualValue ? String(qualValue) : undefined;
-      if (!id || !sequence) {
+      const descriptionValue = getRowValue(row, "description");
+      const description = Predicate.isNullish(descriptionValue)
+        ? undefined
+        : String(descriptionValue);
+      const qualityValue = getRowValue(row, "quality");
+      const quality = Predicate.isNullish(qualityValue) ? undefined : String(qualityValue);
+      if (!id || (format === "fasta" && !sequence)) {
         throw new ParseError(`Missing required fields (id, sequence) in row`, "fx2tab");
       }
 
-      if (format === "fastq" && quality) {
-        yield createFastqRecord({ id, sequence, quality, qualityEncoding, description });
-      } else {
-        yield createFastaRecord({ id, sequence, description });
-      }
+      const qualityField = Predicate.isNotUndefined(quality) ? { quality } : {};
+      const descriptionField = Predicate.isNotUndefined(description) ? { description } : {};
+      const sequenceRecord = {
+        id,
+        sequence,
+        ...qualityField,
+        ...descriptionField,
+      };
+      const result = convertRecordToSequence(sequenceRecord, format, qualityEncoding);
+      yield result;
     }
   }
 
@@ -1046,52 +1053,51 @@ export async function* tab2fx(
     // Don't pass columns to DSVParser - let it auto-detect from header
     const baseOptions = { header: hasHeader };
 
-    // Use the appropriate parser based on delimiter
-    let parser: DSVParser;
-
-    if (delimiter === ",") {
-      parser = new CSVParser(baseOptions);
-    } else if (delimiter === "\t") {
-      parser = new TSVParser(baseOptions);
-    } else {
-      parser = new DSVParser({ ...baseOptions, delimiter });
-    }
+    const parser =
+      format === "fastq"
+        ? new DSVParser({ ...baseOptions, delimiter, [requireFastqFields]: true })
+        : createDelimitedParser(delimiter, hasHeader);
 
     // Use DSVParser's parseFile method - it handles streaming, compression, everything!
     for await (const record of parser.parseFile(path)) {
       // Extract fields from the typed DSVRecord
       const id = record.id || "";
-      const sequence = record.sequence || "";
+      const sequence = record.sequence;
       const quality = record.quality;
       const description = record.description;
-      const length = record.length || sequence.length;
 
       // Validate required fields
-      if (!id || !sequence) {
+      if (!id || Predicate.isUndefined(sequence) || (format === "fasta" && !sequence)) {
         throw new ParseError(`Missing required fields (id, sequence) in record`, "tab2fx");
       }
 
       // Convert record to sequence using shared conversion logic
-      const seq = convertRecordToSequence(
-        {
-          id,
-          sequence,
-          ...(quality && { quality }),
-          ...(description && { description }),
-          length,
-        },
-        format,
-        qualityEncoding
-      );
+      const length = record.length || sequence.length;
+      const qualityField = Predicate.isNotUndefined(quality) ? { quality } : {};
+      const descriptionField = Predicate.isNotUndefined(description) ? { description } : {};
+      const sequenceRecord = {
+        id,
+        sequence,
+        ...qualityField,
+        ...descriptionField,
+        length,
+      };
+      const seq = convertRecordToSequence(sequenceRecord, format, qualityEncoding);
 
       yield seq;
     }
   } catch (error) {
-    throw new ParseError(
-      `Failed to parse ${path}: ${error instanceof Error ? error.message : String(error)}`,
-      "tab2fx"
-    );
+    if (Schema.isSchemaError(error)) throw error;
+    const detail = Predicate.isError(error) ? error.message : String(error);
+    throw new ParseError(`Failed to parse ${path}: ${detail}`, "tab2fx");
   }
+}
+
+function createDelimitedParser(delimiter: string, hasHeader: boolean): DSVParser {
+  const options = { header: hasHeader };
+  if (delimiter === ",") return new CSVParser(options);
+  if (delimiter === "\t") return new TSVParser(options);
+  return new DSVParser({ ...options, delimiter });
 }
 
 /**

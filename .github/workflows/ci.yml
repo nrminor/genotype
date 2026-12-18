@@ -76,6 +76,9 @@ jobs:
       - name: Build native module
         run: mise run build-native-dev
 
+      - name: Build WASM module
+        run: mise run build-wasm-dev
+
       - name: Run TypeScript tests
         run: mise run test
 

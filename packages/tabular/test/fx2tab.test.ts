@@ -1,16 +1,163 @@
 import { afterEach, describe, expect, test } from "vitest";
 import "../../core/test/matchers";
-import { rm } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { Schema } from "effect";
 import { createFastaRecord, createFastqRecord } from "@genotype-ts/core/constructors";
-import { FileError } from "@genotype-ts/core/errors";
+import { FileError, ParseError } from "@genotype-ts/core/errors";
+import { DSVParser } from "@genotype-ts/tabular/dsv";
 import {
   baseContent,
   baseCount,
   sequenceAlphabet,
 } from "@genotype-ts/core/operations/core/calculations";
 import { hashMD5 } from "@genotype-ts/core/operations/core/hashing";
-import { type ColumnId, type Fx2TabRow, fx2tab, TabularOps } from "@genotype-ts/tabular/fx2tab";
+import {
+  type ColumnId,
+  type Fx2TabRow,
+  fx2tab,
+  tab2fx,
+  TabularOps,
+} from "@genotype-ts/tabular/fx2tab";
 import type { AbstractSequence } from "@genotype-ts/core/types";
+
+describe("tabular FASTQ admission", () => {
+  test.each(["missing sequence", "null sequence", "missing quality", "null quality"])(
+    "in-memory conversion rejects %s rather than synthesizing an empty pair",
+    async (missing) => {
+      async function* input() {
+        yield createFastqRecord({ id: "r", sequence: "", quality: "", qualityEncoding: "phred33" });
+      }
+      async function* rows() {
+        for await (const row of fx2tab(input(), { columns: ["id"] as const, header: false })) {
+          if (missing === "missing sequence") yield { ...row, quality: "" };
+          else if (missing === "null sequence") yield { ...row, sequence: null, quality: "" };
+          else if (missing === "missing quality") yield { ...row, sequence: "" };
+          else yield { ...row, sequence: "", quality: null };
+        }
+      }
+      const collect = async () => {
+        const result = [];
+        for await (const record of new TabularOps(rows()).toSequences({ format: "fastq" }))
+          result.push(record);
+        return result;
+      };
+      await expect(collect()).rejects.toBeInstanceOf(
+        missing.endsWith("sequence") ? ParseError : Schema.SchemaError
+      );
+    }
+  );
+
+  test.each([true, false])(
+    "checks field presence before padding (header=%s)",
+    async (hasHeader) => {
+      const dir = await mkdtemp(join(tmpdir(), "genotype-tab-fields-"));
+      try {
+        const path = join(dir, "reads.tsv");
+        const header = hasHeader ? "id\tsequence\tquality\tdescription\n" : "";
+        const read = async () => {
+          const result = [];
+          for await (const record of tab2fx(path, { format: "fastq", delimiter: "\t", hasHeader }))
+            result.push(record);
+          return result;
+        };
+        for (const row of ["r\n", "r\t\n"]) {
+          await writeFile(path, header + row);
+          await expect(read()).rejects.toThrow();
+        }
+        await writeFile(path, header + "r\t\t\n");
+        expect(await read()).toMatchObject([{ format: "fastq", length: 0 }]);
+        await writeFile(path, header + "r\tA\t!\n");
+        expect(await read()).toMatchObject([{ format: "fastq", length: 1 }]);
+      } finally {
+        await rm(dir, { recursive: true, force: true });
+      }
+    }
+  );
+
+  test("ordinary DSV parsing still pads truncated rows", async () => {
+    const records = [];
+    for await (const record of new DSVParser({ delimiter: "\t", header: true }).parseString(
+      "id\tsequence\tquality\nr\n"
+    ))
+      records.push(record);
+    expect(records[0]).toMatchObject({ id: "r", sequence: "", quality: "" });
+  });
+
+  test("uses header positions and rejects missing required headers", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "genotype-tab-header-"));
+    try {
+      const path = join(dir, "reads.tsv");
+      const read = async () => {
+        const records = [];
+        for await (const record of tab2fx(path, { format: "fastq", delimiter: "\t" }))
+          records.push(record);
+        return records;
+      };
+      await writeFile(path, "id\tquality\tsequence\tdescription\nr\t\t\n");
+      expect(await read()).toMatchObject([{ format: "fastq", length: 0 }]);
+      await writeFile(path, "id\tquality\tsequence\tdescription\nr\t\n");
+      await expect(read()).rejects.toThrow();
+      await writeFile(path, "id\tsequence\nr\t\n");
+      await expect(read()).rejects.toThrow();
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("in-memory conversion preserves empty quality and rejects invalid quality", async () => {
+    async function* input() {
+      yield createFastqRecord({ id: "r", sequence: "", quality: "", qualityEncoding: "phred33" });
+    }
+    const rows = fx2tab(input(), {
+      columns: ["id", "sequence", "quality"] as const,
+      header: false,
+    });
+    const records = [];
+    for await (const record of new TabularOps(rows).toSequences({ format: "fastq" }))
+      records.push(record);
+    expect(records[0]).toMatchObject({ format: "fastq", length: 0 });
+
+    async function* invalid() {
+      for await (const row of fx2tab(input(), {
+        columns: ["id", "sequence", "quality"] as const,
+        header: false,
+      })) {
+        yield { ...row, sequence: "A", quality: " " };
+      }
+    }
+    const collect = async () => {
+      const invalidRecords = [];
+      for await (const record of new TabularOps(invalid()).toSequences({ format: "fastq" }))
+        invalidRecords.push(record);
+      return invalidRecords;
+    };
+    await expect(collect()).rejects.toBeInstanceOf(Schema.SchemaError);
+  });
+
+  test("file conversion keeps empty pairs and structured errors", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "genotype-tab-admission-"));
+    try {
+      const path = join(dir, "reads.tsv");
+      await writeFile(path, "id\tsequence\tquality\nr\t\t\n");
+      const records = [];
+      for await (const record of tab2fx(path, { format: "fastq", delimiter: "\t" }))
+        records.push(record);
+      expect(records[0]).toMatchObject({ format: "fastq", length: 0 });
+      await writeFile(path, "id\tsequence\tquality\nr\tA\t \n");
+      const collect = async () => {
+        const invalidRecords = [];
+        for await (const record of tab2fx(path, { format: "fastq", delimiter: "\t" }))
+          invalidRecords.push(record);
+        return invalidRecords;
+      };
+      await expect(collect()).rejects.toBeInstanceOf(Schema.SchemaError);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+});
 
 describe("fx2tab", () => {
   const createFasta = (id: string, sequence: string, description?: string) =>

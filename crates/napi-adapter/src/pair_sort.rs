@@ -2,7 +2,7 @@
 use crate::fastq::FastqBatch;
 use genotype_engine::{
     fastq::FastqBatch as EngineFastqBatch,
-    sequence_sort::{PairBatch as EnginePairBatch, PairedSequenceSorter},
+    sequence_sort::{PairBatch as EnginePairBatch, PairedSequenceSorter, SpillOptions},
 };
 use napi::{
     bindgen_prelude::{Buffer, Either, FromNapiValue, Object},
@@ -13,7 +13,6 @@ use std::{
     cell::RefCell,
     collections::HashMap,
     mem::DropGuard,
-    path::PathBuf,
     rc::Rc,
     sync::{mpsc, Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak},
     thread,
@@ -350,8 +349,7 @@ enum SortPlan {
     },
     External {
         descending: bool,
-        budget: usize,
-        temp_dir: Option<PathBuf>,
+        spill: SpillOptions,
     },
 }
 
@@ -361,15 +359,12 @@ impl SortPlan {
         memory: bool,
         budget: Option<u32>,
         temp_dir: Option<String>,
+        spill_compression: Option<String>,
     ) -> napi::Result<Self> {
-        if memory && (budget.is_some() || temp_dir.is_some()) {
+        if memory && (budget.is_some() || temp_dir.is_some() || spill_compression.is_some()) {
             return Err(Error::from_reason(
                 "memory sorting does not accept spill settings",
             ));
-        }
-
-        if budget == Some(0) {
-            return Err(Error::from_reason("memory budget must be positive"));
         }
 
         Ok(if memory {
@@ -377,8 +372,8 @@ impl SortPlan {
         } else {
             Self::External {
                 descending,
-                budget: budget.unwrap_or(1024 * 1024 * 1024) as usize,
-                temp_dir: temp_dir.map(PathBuf::from),
+                spill: SpillOptions::parse(budget, temp_dir, spill_compression)
+                    .map_err(|error| Error::from_reason(error.to_string()))?,
             }
         })
     }
@@ -386,11 +381,9 @@ impl SortPlan {
     fn into_sorter(self) -> PairedSequenceSorter {
         match self {
             Self::Memory { descending } => PairedSequenceSorter::memory(descending),
-            Self::External {
-                descending,
-                budget,
-                temp_dir,
-            } => PairedSequenceSorter::external(descending, budget, temp_dir),
+            Self::External { descending, spill } => {
+                PairedSequenceSorter::external(descending, spill)
+            }
         }
     }
 }
@@ -426,8 +419,15 @@ impl PairedFastqSequenceSorter {
         memory: bool,
         memory_budget: Option<u32>,
         temp_dir: Option<String>,
+        spill_compression: Option<String>,
     ) -> napi::Result<Self> {
-        let plan = SortPlan::new(descending, memory, memory_budget, temp_dir)?;
+        let plan = SortPlan::new(
+            descending,
+            memory,
+            memory_budget,
+            temp_dir,
+            spill_compression,
+        )?;
         Ok(Self {
             worker: Worker::spawn(env, plan)?,
         })

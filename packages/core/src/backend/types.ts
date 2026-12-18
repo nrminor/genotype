@@ -127,13 +127,15 @@ export interface FastqWriterHandle {
   finish(): Promise<Uint8Array | null>;
 }
 
-/**
- * Options for the native FASTQ sequence sorter.
- */
+export const spillCompressions = ["zstd", "lz4", "snappy", "none"] as const;
+export type SpillCompression = (typeof spillCompressions)[number];
+
+/** Options for the FASTA and FASTQ sequence sorter. */
 export interface FastqSequenceSortOptions {
   order: "asc" | "desc";
   memoryBudget?: number | undefined;
   tempDir?: string | undefined;
+  spillCompression?: SpillCompression | undefined;
   dedup?: "id" | "sequence" | "sequence-quality" | undefined;
   mode?: "memory" | "external" | undefined;
   format?: "fasta" | "fastq" | undefined;
@@ -172,8 +174,19 @@ export interface PairBatch {
 }
 
 export type PairSortOptions = { readonly order?: "asc" | "desc" } & (
-  | { readonly mode: "memory"; readonly memoryBudget?: never; readonly tempDir?: never }
-  | { readonly mode?: "external"; readonly memoryBudget?: number; readonly tempDir?: string }
+  | {
+      readonly mode: "memory";
+      readonly memoryBudget?: never;
+      readonly tempDir?: never;
+      readonly spillCompression?: never;
+    }
+  | {
+      readonly mode?: "external";
+      readonly memoryBudget?: number;
+      readonly tempDir?: string;
+      /** Compression for temporary runs. Defaults to Zstandard on native. */
+      readonly spillCompression?: SpillCompression;
+    }
 );
 /** One push/finish/read may be in flight; overlapping operations reject. Close may
  * be called during an operation and resolves after that operation releases resources. */

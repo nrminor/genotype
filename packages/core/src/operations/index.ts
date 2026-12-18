@@ -1051,8 +1051,9 @@ export class SeqOps<T extends AbstractSequence> {
 
   /**
    * Sort a stream of FASTA or FASTQ records. The default is ascending raw
-   * sequence bytes, then raw quality bytes. Native FASTQ can spill; FASTA
-   * and the WASM backend only sort in memory.
+   * sequence bytes, then raw quality bytes for FASTQ. Native sorting defaults to
+   * external mode with Zstandard-compressed spills. WASM only sorts in memory.
+   * Use memory mode for empty FASTA sequences or records near the 1 GiB spill block limit.
    *
    * @param options - Sort criteria and options
    * @returns New SeqOps instance for chaining
@@ -2744,6 +2745,7 @@ export class SeqOps<T extends AbstractSequence> {
 export class PairSeqOps<T extends AbstractSequence> implements AsyncIterable<ReadPair<T>> {
   constructor(private readonly source: AsyncIterable<ReadPair<T>>) {}
 
+  /** Sort FASTQ pairs. Native defaults to external sorting; WASM only sorts in memory. */
   sort(this: PairSeqOps<FastqSequence>, options?: PairSortOptions): PairSeqOps<FastqSequence> {
     return new PairSeqOps(completePairs(sortPairs(this.source, options)));
   }
@@ -2774,6 +2776,8 @@ export class MixedPairSeqOps<T extends AbstractSequence> implements AsyncIterabl
   PairWithOrphan<T>
 > {
   constructor(private readonly source: AsyncIterable<PairWithOrphan<T>>) {}
+
+  /** Sort FASTQ pairs and orphans, preserving their mate slots. */
   sort(
     this: MixedPairSeqOps<FastqSequence>,
     options?: PairSortOptions

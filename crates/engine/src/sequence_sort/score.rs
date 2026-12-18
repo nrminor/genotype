@@ -1,15 +1,15 @@
 use std::cmp::Ordering;
 
 #[cfg(feature = "native-sequence-sort")]
-use dryice::{Bytes8Key, NameCodec, QualityCodec, SequenceCodec};
+use dryice::Bytes8Key;
 use spillover::compare::Compare;
 #[cfg(feature = "native-sequence-sort")]
 use spillover::key::{DeriveKey, EstimateKeyMemory, KeyMemory, KeyedOrder};
+use spillover_bio::SeqRecordView;
 #[cfg(feature = "native-sequence-sort")]
-use spillover_bio::{sort::CompatibleWith, DryIceCodec, SeqRecord};
-use spillover_bio::{SeqRecordParts, SeqRecordView};
+use spillover_bio::{sort::CompatibleWith, DryIceCodec};
 
-use super::ScoreBy;
+use super::{ScoreBy, SortRecord};
 
 #[derive(Clone, Copy)]
 pub(super) struct ScoreOrder {
@@ -18,10 +18,12 @@ pub(super) struct ScoreOrder {
 }
 
 impl ScoreOrder {
-    pub(super) fn score(self, record: &impl SeqRecordParts) -> f64 {
+    pub(super) fn score(self, record: &impl SortRecord) -> f64 {
         match self.by {
             ScoreBy::Gc => gc(record.sequence()),
-            ScoreBy::Quality(offset) => crate::quality::quality_avg(record.quality(), offset),
+            ScoreBy::Quality(offset) => {
+                crate::quality::quality_avg(record.quality_column(), offset)
+            }
         }
     }
 
@@ -64,14 +66,7 @@ impl<R> Compare<R> for StoredScoreOrder {
 }
 
 #[cfg(feature = "native-sequence-sort")]
-impl<
-        S: SequenceCodec + Copy + 'static,
-        Q: QualityCodec + Copy + 'static,
-        N: NameCodec + Copy + 'static,
-    > CompatibleWith<DryIceCodec<S, Q, N>> for StoredScoreOrder
-{
-    type Input = SeqRecord;
-}
+impl<S, Q, N, T> CompatibleWith<DryIceCodec<S, Q, N, T>> for StoredScoreOrder {}
 
 #[cfg(feature = "native-sequence-sort")]
 impl KeyedOrder for StoredScoreOrder {
@@ -83,7 +78,7 @@ impl KeyedOrder for StoredScoreOrder {
 }
 
 #[cfg(feature = "native-sequence-sort")]
-impl<R: SeqRecordParts> DeriveKey<R> for StoredScoreOrder {
+impl<R: SortRecord> DeriveKey<R> for StoredScoreOrder {
     fn derive_key(&self, row: &R) -> Bytes8Key {
         Bytes8Key(self.0.score(row).to_be_bytes())
     }

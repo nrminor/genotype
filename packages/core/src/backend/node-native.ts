@@ -333,7 +333,13 @@ interface NativePairSorter {
 
 interface NativePairSorterModule {
   PairedFastqSequenceSorter: {
-    create(descending: boolean, memory: boolean, budget?: number, dir?: string): NativePairSorter;
+    create(
+      descending: boolean,
+      memory: boolean,
+      budget?: number,
+      dir?: string,
+      spillCompression?: string
+    ): NativePairSorter;
   };
 }
 
@@ -408,7 +414,8 @@ class NativePairSortSession implements PairedSequenceSorterHandle {
       options.order === "desc",
       options.mode === "memory",
       options.memoryBudget,
-      options.tempDir
+      options.tempDir,
+      options.spillCompression
     );
 
     return new NativePairSortSession(sorter);
@@ -970,16 +977,14 @@ function buildFromKernel(
         ? unavailable("createFastqSequenceSorter")
         : Effect.try({
             try: () => {
-              const memory =
-                options.mode === "memory" ||
-                (options.mode === undefined && options.format === "fasta");
               return wrapFastqSequenceSorter(
                 fastqSequenceSorterMod.FastqSequenceSorter.create({
                   order: options.order,
                   memoryBudget: options.memoryBudget,
                   tempDir: options.tempDir,
+                  spillCompression: options.spillCompression,
                   dedup: options.dedup,
-                  memory,
+                  memory: options.mode === "memory",
                   fasta: options.format === "fasta",
                   by: options.by,
                   qualityEncoding: options.qualityEncoding,

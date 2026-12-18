@@ -64,8 +64,15 @@ understand what `seqops()` is and why most examples use it.
 
 `sort-fastq-by-sequence.ts` compares raw sequence and mean-quality ordering,
 spill-to-disk sorting with adjacent deduplication, and packed Illumina
-ordering. The native external sorter uses [Spillover](https://github.com/nrminor/spillover)
-to write sorted runs and merge them.
+ordering. Native FASTA, FASTQ, and paired FASTQ sorts use
+[Spillover](https://github.com/nrminor/spillover) by default. Temporary runs use
+Zstandard; choose `.sort({ spillCompression: "lz4" })`, `"snappy"`, or `"none"`
+to change it. This does not change the output file's compression.
+
+External FASTA sorting requires nonempty sequences. Each temporary block,
+including its metadata, must fit within 1 GiB both before and after compression.
+For empty sequences or records near that limit, use `.sort({ mode: "memory" })`
+if the dataset fits in RAM. WASM only supports memory mode.
 
 `paired-fastq-workflow.ts` validates R1/R2 synchronization, interleaves paired
 reads, and merges overlapping paired-end reads into consensus output.

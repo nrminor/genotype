@@ -2,15 +2,16 @@
 
 use std::{
     cell::RefCell,
-    convert::Infallible,
     future::{poll_fn, Future},
     pin::Pin,
     rc::Rc,
     task::{Context, Poll, Waker},
 };
 
-use spillover::sorter::{BufferError, ChunkBuffer, StageInput};
-use spillover_bio::{InMemoryBuilder, SeqRecordArena, SeqRecordView};
+use spillover_bio::{
+    sort::{ILLUMINA_ORDER, LONG_READ_ORDER, PAIRED_END_ORDER},
+    InMemoryBuilder, SeqRecordArena, SeqRecordView,
+};
 
 use super::{
     output_fields, packed, score::ScoreOrder, sort_error, AdjacentRecords, DedupBy, NameMode,
@@ -181,48 +182,46 @@ impl MemorySortTraversal {
             loop {
                 match self.receive().await {
                     Command::Push(batch) => {
-                        input.push_batch(&batch, |row| {
-                            arena
-                                .insert(&row, |_, _| Ok::<(), BufferError>(()))
-                                .map_err(sort_error)
-                        })?;
+                        input.push_batch(&batch, |row| arena.push(&row).map_err(sort_error))?;
                     }
                     Command::Finish => break,
                     Command::Read(_) => return Err(invalid("input has not finished")),
                 }
             }
         }
-        let records = (&mut arena).items();
+        let records = arena.reads();
         let descending = self.descending;
         match self.by {
             SortBy::Raw(by) => {
-                let output = InMemoryBuilder::new()
-                    .sort_by(RawOrder {
-                        by,
-                        descending,
-                        names: NameMode::Raw,
-                    })
-                    .build_from(records)
-                    .finish()
-                    .map(infallible);
-                self.drain(output).await
+                let order = RawOrder {
+                    by,
+                    descending,
+                    names: NameMode::Raw,
+                };
+                let mut rows: Vec<_> = records.collect();
+                InMemoryBuilder::new().sort_by(order).sort_slice(&mut rows);
+                self.drain(rows.into_iter()).await
             }
             SortBy::Scored(by) => {
                 let order = ScoreOrder { descending, by };
-                let scored = records
-                    .into_iter()
-                    .map(|row| (order.score(&row), row))
-                    .collect();
-                let output = spillover::InMemoryBuilder::new()
+                let mut scored: Vec<_> = records.map(|row| (order.score(&row), row)).collect();
+                InMemoryBuilder::new()
                     .sort_by(order)
-                    .build_from(scored)
-                    .finish()
-                    .map(|row| infallible(row).1);
-                self.drain(output).await
+                    .sort_slice(&mut scored);
+                self.drain(scored.into_iter().map(|(_, row)| row)).await
             }
-            SortBy::Illumina => self.drain(packed::sort::<38>(records, descending)).await,
-            SortBy::PairedEnd => self.drain(packed::sort::<64>(records, descending)).await,
-            SortBy::LongRead => self.drain(packed::sort::<128>(records, descending)).await,
+            SortBy::Illumina => {
+                self.drain(packed::sort(records, ILLUMINA_ORDER, descending))
+                    .await
+            }
+            SortBy::PairedEnd => {
+                self.drain(packed::sort(records, PAIRED_END_ORDER, descending))
+                    .await
+            }
+            SortBy::LongRead => {
+                self.drain(packed::sort(records, LONG_READ_ORDER, descending))
+                    .await
+            }
         }
     }
 
@@ -260,13 +259,6 @@ impl MemorySortTraversal {
             }
             self.exchange.borrow_mut().output = batch.into_batch();
         }
-    }
-}
-
-fn infallible<T>(result: Result<T, Infallible>) -> T {
-    match result {
-        Ok(row) => row,
-        Err(never) => match never {},
     }
 }
 

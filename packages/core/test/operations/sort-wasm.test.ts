@@ -77,6 +77,8 @@ test.skipIf(process.env.GENOTYPE_TEST_WASM !== "1")(
     }
 
     const sorted = await seqops(input()).sort().collect();
+    const spill = seqops(input()).sort({ spillCompression: "none" });
+    await expect(spill.collect()).rejects.toThrow(/WASM/);
     expect(
       sorted.map((row) => [row.id, row.sequence.toString(), row.description, "quality" in row])
     ).toEqual([
@@ -250,6 +252,10 @@ test.skipIf(process.env.GENOTYPE_TEST_WASM !== "1")(
     expect(rows.map((row) => row.id)).toEqual(["a", "z"]);
     expect(rows[0]!.r2?.id).toBe("a");
     const empty = seqops((async function* () {})());
+    const compressed = empty
+      .pairs(empty, { onUnpaired: "keep" })
+      .sort({ spillCompression: "zstd" });
+    await expect(compressed[Symbol.asyncIterator]().next()).rejects.toThrow(/WASM/);
     await expect(
       (async () => {
         for await (const _ of empty

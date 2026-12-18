@@ -6,7 +6,7 @@
  * sorting optimizations.
  */
 
-import { mkdtemp, readdir, rm } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { beforeEach, describe, expect, test, vi } from "vitest";
@@ -58,6 +58,169 @@ describe("SortProcessor", () => {
       createFastq("low_quality", "GCTAGCTA", "########"), // Low quality (Phred+33)
       createFastq("medium_quality", "TTAACCGG", "88888888"), // Medium quality (Phred+33)
     ];
+  });
+
+  describe("native spill files", () => {
+    // Look for the frame itself: a successful round trip alone wouldn't catch
+    // an ignored option or a change in the default compression.
+    const sequence = "C".repeat(256);
+    const zstd = Buffer.from("28b52ffd", "hex");
+    const frames = [
+      [{}, zstd],
+      [{ spillCompression: "zstd" }, zstd],
+      [{ spillCompression: "lz4" }, Buffer.from("04224d18", "hex")],
+      [{ spillCompression: "snappy" }, Buffer.from("sNaPpY")],
+      [{ spillCompression: "none" }, Buffer.from(sequence)],
+    ] as const;
+
+    test.each(frames)("writes and merges FASTQ runs with %j", async (options, signature) => {
+      const tempDir = await mkdtemp(join(tmpdir(), "genotype-codec-"));
+      const sorter = await backend.createFastqSequenceSorter({
+        order: "asc",
+        memoryBudget: 1,
+        tempDir,
+        ...options,
+        dedup: "sequence",
+      });
+      try {
+        for (const [id, score] of [
+          ["high", "I"],
+          ["low", "!"],
+        ] as const) {
+          await sorter.pushBatch(packFastqBatch([createFastq(id, sequence, score.repeat(256))]));
+        }
+        const files = await readdir(tempDir);
+        expect(files).toHaveLength(2);
+        const run = await readFile(join(tempDir, files[0]!));
+        expect(run.includes(signature)).toBe(true);
+        await sorter.finishInput();
+        const batch = await sorter.readBatch(2);
+        expect(new TextDecoder().decode(batch?.nameData)).toBe("low");
+        expect(await sorter.readBatch(2)).toBeNull();
+        expect(await readdir(tempDir)).toEqual([]);
+      } finally {
+        await sorter.close();
+        await rm(tempDir, { recursive: true, force: true });
+      }
+    });
+
+    test.each(frames)("writes paired FASTQ runs with %j", async (options, signature) => {
+      const tempDir = await mkdtemp(join(tmpdir(), "genotype-pair-codec-"));
+      const sorter = await backend.createPairedSequenceSorter({
+        memoryBudget: 1,
+        tempDir,
+        ...options,
+      });
+      const read = packFastqBatch([createFastq("p", sequence, "!".repeat(sequence.length))]);
+      try {
+        await sorter.pushBatch({
+          pairIdData: read.nameData,
+          pairIdOffsets: read.nameOffsets,
+          r1: read,
+          r2: read,
+          r1Present: Uint8Array.of(1),
+          r2Present: Uint8Array.of(1),
+          r1DescriptionPresent: Uint8Array.of(0),
+          r2DescriptionPresent: Uint8Array.of(0),
+          r1Encoding: Uint8Array.of(0),
+          r2Encoding: Uint8Array.of(0),
+        });
+        const files = await readdir(tempDir);
+        expect(files).toHaveLength(1);
+        const run = await readFile(join(tempDir, files[0]!));
+        expect(run.includes(signature)).toBe(true);
+      } finally {
+        await sorter.close();
+        await rm(tempDir, { recursive: true, force: true });
+      }
+    });
+
+    test.each(["zstd", "lz4", "snappy", "none"] as const)(
+      "sorts and deduplicates FASTA across %s runs without adding quality",
+      async (spillCompression) => {
+        const protein = createFastaRecord({
+          id: "id with spaces",
+          description: "β details",
+          sequence: "mKw*",
+        });
+        const rows = await seqops(
+          toAsyncIterable([protein, createFastaRecord({ id: "first", sequence: "Nry" }), protein])
+        )
+          .sort({ memoryBudget: 1, spillCompression, dedup: "sequence" })
+          .collect();
+        expect(
+          rows.map((row) => [row.id, row.description, row.sequence.toString(), "quality" in row])
+        ).toEqual([
+          ["first", undefined, "Nry", false],
+          ["id with spaces", "β details", "mKw*", false],
+        ]);
+      }
+    );
+
+    test("supports packed FASTA spills with split names", async () => {
+      const rows = await seqops(
+        toAsyncIterable([
+          createFastaRecord({ id: "last", description: "details", sequence: "tc" }),
+          createFastaRecord({ id: "first", sequence: "A" }),
+        ])
+      )
+        .sort({
+          by: "sequence-illumina",
+          mode: "external",
+          memoryBudget: 1,
+          codec: { sequence: "two-bit-exact", name: "split" },
+        })
+        .collect();
+      expect(rows.map((row) => [row.id, row.description, row.sequence.toString()])).toEqual([
+        ["first", undefined, "A"],
+        ["last", "details", "TC"],
+      ]);
+    });
+
+    test("rejects empty FASTA sequences by default but still permits them in memory", async () => {
+      const sortEmpty = (options?: SortOptions) =>
+        seqops(toAsyncIterable([createSequence("empty", "")]))
+          .sort(options)
+          .collect();
+      await expect(sortEmpty()).rejects.toThrow(
+        /\[validation\] FASTA sort: sequence must not be empty/
+      );
+      expect(await sortEmpty({ mode: "memory" })).toHaveLength(1);
+    });
+
+    test("rejects FASTQ quality settings on FASTA spills", async () => {
+      const sort = (options: SortOptions) =>
+        seqops(toAsyncIterable(testSequences)).sort(options).collect();
+      await expect(sort({ codec: { quality: "raw" } })).rejects.toThrow(/quality codec/);
+      await expect(sort({ qualityEncoding: "phred33" })).rejects.toThrow(/quality encoding/);
+    });
+  });
+
+  test.each([
+    ["sequence-illumina", 152],
+    ["sequence-paired-end", 256],
+    ["sequence-long-read", 512],
+  ] as const)("memory and spill agree at the %s prefix cutoff", async (by, width) => {
+    // N packs like A before the cutoff, but follows C in the raw suffix.
+    const prefix = "A".repeat(width - 1);
+    const read = (id: string, suffix: string, quality: string) =>
+      createFastq(id, prefix + suffix, quality.repeat(width + 1));
+    const records = [
+      read("packed", "CA", "!"),
+      read("high", "NC", "I"),
+      read("raw", "NN", "!"),
+      read("low", "NC", "!"),
+    ];
+    const ascending = ["low", "high", "raw", "packed"];
+    for (const order of ["asc", "desc"] as const) {
+      const sort = (options: SortOptions) =>
+        seqops(toAsyncIterable(records))
+          .sort({ ...options, by, order })
+          .collect();
+      const expected = order === "asc" ? ascending : [...ascending].reverse();
+      expect((await sort({ mode: "memory" })).map((row) => row.id)).toEqual(expected);
+      expect((await sort({ memoryBudget: 1 })).map((row) => row.id)).toEqual(expected);
+    }
   });
 
   describe("native exact FASTQ sorting", () => {
@@ -179,6 +342,7 @@ describe("SortProcessor", () => {
       [{ by: "quality", codec: { quality: "binned" } }, /raw quality/],
       [{ by: "length", codec: { quality: "binned" }, qualityEncoding: "phred64" }, /Phred\+33/],
       [{ mode: "memory", codec: { sequence: "raw" } }, /spill settings/],
+      [{ mode: "memory", spillCompression: "none" }, /spill settings/],
     ] as const)(
       "rejects an incompatible order or codec before pulling input (%j)",
       async (options, reason) => {
@@ -440,6 +604,34 @@ describe("SortProcessor", () => {
   });
 
   describe("ID-based sorting", () => {
+    const missingNames = "ID sorting requires a raw or split name codec";
+
+    test("rejects omitted names before reading input", async () => {
+      const input = toAsyncIterable(testSequences);
+      const iterate = vi.spyOn(input, Symbol.asyncIterator);
+      // @ts-expect-error ID sorting needs names when merging runs.
+      const sorted = seqops(input).sort({ by: "id", codec: { name: "omitted" } });
+      await expect(sorted.collect()).rejects.toThrow(missingNames);
+      expect(iterate).not.toHaveBeenCalled();
+    });
+
+    test("the native sorter rejects omitted names at creation", async () => {
+      const sorter = backend.createFastqSequenceSorter({
+        by: "id",
+        order: "asc",
+        codec: { name: "omitted" },
+      });
+      await expect(sorter.then((handle) => handle.close())).rejects.toThrow(missingNames);
+    });
+
+    test.each(["raw", "split"] as const)("merges by ID with %s names", async (name) => {
+      const input = toAsyncIterable([createFastq("z", "A", "!"), createFastq("aa", "T", "I")]);
+      const rows = await seqops(input)
+        .sort({ by: "id", memoryBudget: 1, codec: { name, quality: "binned" } })
+        .collect();
+      expect(rows.map((row) => row.id)).toEqual(["aa", "z"]);
+    });
+
     test("sorts by ID alphabetically", async () => {
       const options: SortOptions = {
         by: "id",

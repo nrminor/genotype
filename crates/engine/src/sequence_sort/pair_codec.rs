@@ -8,9 +8,10 @@ use spillover::codec::{Codec, CodecCursor, CodecWriter, EncodeRun, TakeOwned};
 use spillover::{compare::Compare, GetSize};
 
 #[cfg(feature = "native-sequence-sort")]
-use spillover_bio::codec::{DryIceCodec, OrphanPairCodec, OrphanPairCodecError};
+use spillover_bio::codec::{Compression, DryIceCodec, OrphanPairCodec, OrphanPairCodecError};
 use spillover_bio::{sort::ORPHAN_PAIR_SEQUENCE_EXACT_ORDER, ReadPair, SeqRecord, SeqRecordView};
 
+use super::SpillOptions;
 #[cfg(feature = "native-sequence-sort")]
 use std::io::{Read, Write};
 use std::{
@@ -197,7 +198,10 @@ impl PairOrder {
 
 impl Compare<CheckedPair> for PairOrder {
     fn compare(&self, a: &CheckedPair, b: &CheckedPair) -> Ordering {
-        let order = ORPHAN_PAIR_SEQUENCE_EXACT_ORDER.compare(&a.view(), &b.view());
+        let order = ORPHAN_PAIR_SEQUENCE_EXACT_ORDER
+            .then_by_quality()
+            .then_by_name()
+            .compare(&a.view(), &b.view());
         match self {
             Self::Ascending => order,
             Self::Descending => order.reverse(),
@@ -210,9 +214,11 @@ impl Compare<CheckedPair> for PairOrder {
 pub(super) struct PairCodec(RawOrphanPairCodec);
 
 #[cfg(feature = "native-sequence-sort")]
-impl Default for PairCodec {
-    fn default() -> Self {
-        Self(OrphanPairCodec::new(DryIceCodec::new()))
+impl PairCodec {
+    fn new(compression: Compression) -> Self {
+        Self(OrphanPairCodec::new(
+            DryIceCodec::new().compression(compression),
+        ))
     }
 }
 
@@ -335,7 +341,7 @@ mod tests {
 
     #[test]
     fn rejects_invalid_spill_frame_at_cursor_ingress() {
-        let codec = PairCodec::default();
+        let codec = PairCodec::new(Compression::None);
         let raw = ReadPair::from_optional_mates(Some(SeqRecord::new(b"bad", b"A", b"!")), None)
             .expect("valid paired sort fixture");
         let mut bytes = Vec::new();
@@ -358,7 +364,7 @@ mod tests {
         config.max_fan_in = FanIn::new(2).expect("valid paired sort fixture");
         let mut sorter = Builder::new()
             .order(PairOrder::Ascending)
-            .codec(PairCodec::default())
+            .codec(PairCodec::new(Compression::Zstd))
             .max_buffer_items(1)
             .merge_config(config)
             .build::<CheckedPair>();
@@ -474,7 +480,7 @@ mod tests {
             .expect("valid paired sort fixture"),
         )
         .expect("valid paired sort fixture");
-        let codec = PairCodec::default();
+        let codec = PairCodec::new(Compression::None);
         let mut bytes = Vec::new();
         let mut writer = codec.writer(&mut bytes);
         writer.write(&pair).expect("valid paired sort fixture");
@@ -824,15 +830,11 @@ impl PairedSequenceSorter {
 
     /// Create a native external sorter with a measured byte budget and scratch directory.
     #[cfg(feature = "native-sequence-sort")]
-    pub fn external(
-        descending: bool,
-        memory_budget: usize,
-        temp_dir: Option<std::path::PathBuf>,
-    ) -> Self {
-        Self::create(descending, Some((memory_budget, temp_dir)))
+    pub fn external(descending: bool, spill: SpillOptions) -> Self {
+        Self::create(descending, Some(spill))
     }
 
-    fn create(descending: bool, external: Option<(usize, Option<std::path::PathBuf>)>) -> Self {
+    fn create(descending: bool, external: Option<SpillOptions>) -> Self {
         let exchange = std::rc::Rc::new(std::cell::RefCell::new(PairExchange::default()));
         let traversal = Box::pin(pair_traversal(exchange.clone(), descending, external));
         Self {
@@ -979,16 +981,16 @@ async fn drain(
 async fn pair_traversal(
     exchange: std::rc::Rc<std::cell::RefCell<PairExchange>>,
     descending: bool,
-    external: Option<(usize, Option<std::path::PathBuf>)>,
+    external: Option<SpillOptions>,
 ) -> Result<Option<PairBatch>, crate::EngineError> {
     #[cfg(feature = "native-sequence-sort")]
-    if let Some((budget, temp_dir)) = external {
+    if let Some(spill) = external {
         let mut merge = spillover::merge::MergeConfig::default();
-        merge.temp_dir = temp_dir;
+        merge.temp_dir = spill.temp_dir;
         let mut sorter = spillover::sorter::Builder::new()
             .order(PairOrder::from_descending(descending))
-            .codec(PairCodec::default())
-            .memory_budget(budget)
+            .codec(PairCodec::new(spill.compression))
+            .memory_budget(spill.memory_budget)
             .merge_config(merge)
             .build::<CheckedPair>();
         ingest(&exchange, |row| sorter.push(row).map_err(super::sort_error)).await?;
@@ -1064,7 +1066,8 @@ mod engine_roundtrip {
     #[test]
     #[cfg(feature = "native-sequence-sort")]
     fn external_lifecycle() {
-        exercise(PairedSequenceSorter::external(false, 1, None));
+        let spill = SpillOptions::parse(Some(1), None, None).expect("valid spill settings");
+        exercise(PairedSequenceSorter::external(false, spill));
     }
 
     #[test]

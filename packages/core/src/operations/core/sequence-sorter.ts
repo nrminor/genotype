@@ -6,9 +6,11 @@ import {
   backendRuntime,
   createFastqSequenceSorter,
 } from "@genotype-ts/core/backend/service";
-import type {
-  FastqSequenceSorterHandle,
-  FastqSequenceSortOptions,
+import {
+  type FastqSequenceSorterHandle,
+  type FastqSequenceSortOptions,
+  type SpillCompression,
+  spillCompressions,
 } from "@genotype-ts/core/backend/types";
 import {
   packFastqBatches,
@@ -33,20 +35,36 @@ const NATIVE_SORT_OUTPUT_RECORDS = 8192;
 export type SortBy = NonNullable<FastqSequenceSortOptions["by"]>;
 export type SortOrder = "asc" | "desc";
 
-export interface SortOptions {
-  /** Defaults to raw sequence bytes, then raw quality bytes. */
-  by?: SortBy;
+/** Sorting by ID requires names to survive the merge of external runs. */
+export type SortOptions = CommonSortOptions &
+  (
+    | {
+        /** Defaults to raw sequence bytes, then raw quality bytes. */
+        by?: Exclude<SortBy, "id">;
+      }
+    | { by: "id"; codec?: { name?: "raw" | "split" } }
+  );
+
+interface CommonSortOptions {
   /** Defaults to ascending. Ties do not promise input order. */
   order?: SortOrder;
   /** External-sort run directory. The default is the system temporary directory. */
   tempDir?: string;
   /** Modeled active spill window in bytes, not a process memory cap. Defaults to 1 GiB. */
   memoryBudget?: number;
-  /** Defaults to external for native FASTQ, memory otherwise. */
+  /** Lossless compression for temporary runs. Defaults to Zstandard on native. */
+  spillCompression?: SpillCompression;
+  /** Defaults to external on native and to memory on WASM. */
   mode?: "memory" | "external";
-  /** External FASTQ run encodings. Unspecified fields use their original bytes. */
+  /**
+   * Field encodings for external runs. Unspecified fields stay raw. Quality is FASTQ-only.
+   * Two-bit encoding and quality binning can reorder records with the same packed
+   * prefix. Changing the memory budget can then change which records survive
+   * adjacent deduplication. For byte-exact sequence ordering, use `by: "sequence"`
+   * with raw fields.
+   */
   codec?: NonNullable<FastqSequenceSortOptions["codec"]>;
-  /** Keep the first matching record in each adjacent group of sorted output. */
+  /** Keep the first record in each adjacent group matching on the decoded fields. */
   dedup?: "none" | "id" | "sequence" | "sequence-quality";
   /** Operation-wide FASTQ encoding. Defaults to Phred+33. */
   qualityEncoding?: QualityEncoding;
@@ -57,6 +75,7 @@ interface NormalizedSortOptions {
   order: SortOrder | undefined;
   tempDir?: string | undefined;
   memoryBudget?: number | undefined;
+  spillCompression?: SpillCompression | undefined;
   mode?: SortOptions["mode"];
   codec?: SortOptions["codec"] | undefined;
   dedup?: SortOptions["dedup"];
@@ -70,6 +89,7 @@ const SortOptionsSchema = type({
   "order?": "'asc' | 'desc'",
   "tempDir?": "string",
   "memoryBudget?": "number",
+  "spillCompression?": type.enumerated(...spillCompressions),
   "dedup?": "'none' | 'id' | 'sequence' | 'sequence-quality'",
   "mode?": "'memory' | 'external'",
   "codec?": {
@@ -121,6 +141,7 @@ export class SequenceSorter {
       order: options.order,
       tempDir: options.tempDir,
       memoryBudget: options.memoryBudget,
+      spillCompression: options.spillCompression,
       mode: options.mode,
       codec: options.codec,
       dedup: options.dedup,
@@ -149,8 +170,9 @@ export class SequenceSorter {
     if (
       this.options.dedup ||
       this.options.mode ||
-      this.options.memoryBudget ||
-      this.options.tempDir ||
+      this.options.memoryBudget !== undefined ||
+      this.options.tempDir !== undefined ||
+      this.options.spillCompression !== undefined ||
       this.options.codec
     ) {
       throw new Error("top-N does not accept full-sort options");
@@ -208,12 +230,16 @@ export class SequenceSorter {
       codec,
       memoryBudget,
       tempDir,
+      spillCompression,
       qualityEncoding,
       dedup,
     } = this.options;
     const encoding = qualityEncoding ?? "phred33";
     const spillSettings =
-      codec !== undefined || memoryBudget !== undefined || tempDir !== undefined;
+      codec !== undefined ||
+      memoryBudget !== undefined ||
+      tempDir !== undefined ||
+      spillCompression !== undefined;
     if (
       memoryBudget !== undefined &&
       (!Number.isSafeInteger(memoryBudget) || memoryBudget < 1 || memoryBudget > 0xffffffff)
@@ -248,10 +274,8 @@ export class SequenceSorter {
           throw new ValidationError("mean-quality sorting requires FASTQ input");
         if (qualityEncoding !== undefined)
           throw new ValidationError("FASTA sorting does not accept a FASTQ quality encoding");
-        if (mode === "external")
-          throw new ValidationError("external sorting does not support FASTA");
-        if (spillSettings)
-          throw new ValidationError("FASTA memory sorting does not accept external spill settings");
+        if (codec?.quality !== undefined)
+          throw new ValidationError("FASTA sorting does not accept a quality codec");
       });
       for await (const batch of packFastqBatches(
         input,
@@ -260,14 +284,15 @@ export class SequenceSorter {
       )) {
         sorter ??= await createFastqSequenceSorter({
           order,
-          memoryBudget: this.options.memoryBudget,
-          tempDir: this.options.tempDir,
+          memoryBudget,
+          tempDir,
+          spillCompression,
           dedup: dedup === "none" ? undefined : dedup,
           mode,
           format: inputFormat.value,
           by,
-          qualityEncoding: encoding,
-          codec: this.options.codec,
+          qualityEncoding: inputFormat.value === "fastq" ? encoding : undefined,
+          codec,
         });
         await sorter.pushBatch(batch);
       }
@@ -294,6 +319,9 @@ export class SequenceSorter {
 }
 
 function validateCodecs(by: SortBy, codec: SortOptions["codec"], encoding: QualityEncoding): void {
+  if (by === "id" && codec?.name === "omitted") {
+    throw new ValidationError("ID sorting requires a raw or split name codec");
+  }
   const sequence = codec?.sequence ?? "raw";
   const quality = codec?.quality ?? "raw";
   if (by === "sequence" && (sequence !== "raw" || quality !== "raw")) {

@@ -536,7 +536,8 @@ function buildFromModule(wasm: WasmModule) {
           if (
             options.mode === "external" ||
             options.memoryBudget !== undefined ||
-            options.tempDir !== undefined
+            options.tempDir !== undefined ||
+            options.spillCompression !== undefined
           )
             throw new Error(
               "the WASM sorter only supports memory sorting without external spill settings"
@@ -640,6 +641,7 @@ function buildFromModule(wasm: WasmModule) {
             options.mode === "external" ||
             options.tempDir !== undefined ||
             options.memoryBudget !== undefined ||
+            options.spillCompression !== undefined ||
             options.codec !== undefined
           ) {
             throw new Error(

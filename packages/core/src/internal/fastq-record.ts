@@ -111,7 +111,6 @@ function malformedUnicodeIndex(value: string): number | undefined {
 
 const fieldTextIssue = Match.fn((field: "id" | "description", _value: string) => field).pipe(
   Match.when("id", (field, _selectedField, value): SchemaIssue.Issue | undefined => {
-    if (value.length === 0) return invalid([field], "Identifier must not be empty");
     const forbidden = value.search(/[\s\p{White_Space}\p{Cc}]/u);
     if (forbidden !== -1) {
       return invalid([field, forbidden], "Identifier must not contain whitespace or controls");
@@ -157,8 +156,7 @@ function qualityIssue(
   return undefined;
 }
 
-/** Input-content policy, not a general validator for intentional operation outputs. */
-export function firstFastqContentIssue(record: FastqSequence): SchemaIssue.Issue | undefined {
+function framingIssue(record: Scored): SchemaIssue.Issue | undefined {
   const idIssue = textIssue(record.id, "id");
   if (idIssue) return idIssue;
   if (Predicate.isNotUndefined(record.description)) {
@@ -171,6 +169,22 @@ export function firstFastqContentIssue(record: FastqSequence): SchemaIssue.Issue
   if (record.length !== record.sequence.length) {
     return invalid(["length"], "Declared length differs from sequence length");
   }
+  return undefined;
+}
+
+// Writers also receive operation outputs (including records with omitted names).
+// Check the fields needed for framing, not every base and quality byte again.
+export const fastqPackingIssue = Match.type<FastqSequence>().pipe(
+  Match.when({ description: invalidDescription }, () => invalid(["description"], "Expected text")),
+  Match.when({ ...withQuality, format: Match.is("fastq") }, framingIssue),
+  Match.orElse(() => invalid([], "Expected a FASTQ record with both quality and qualityEncoding"))
+);
+
+/** Input-content policy, not a general validator for intentional operation outputs. */
+export function firstFastqContentIssue(record: FastqSequence): SchemaIssue.Issue | undefined {
+  if (record.id.length === 0) return invalid(["id"], "Identifier must not be empty");
+  const issue = framingIssue(record);
+  if (issue) return issue;
   for (let index = 0; index < record.sequence.length; index++) {
     const code = record.sequence.charCodeAt(index);
     if (code < 32 || code > 126) {

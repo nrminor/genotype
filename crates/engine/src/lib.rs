@@ -27,6 +27,9 @@ pub mod translate;
 
 use rayon::prelude::*;
 
+// One u32 offset slot is reserved for the terminal offset.
+const MAX_PACKED_RECORDS: u32 = u32::MAX - 1;
+
 /// Errors originating from the engine layer.
 #[derive(Debug)]
 pub enum EngineError {
@@ -35,9 +38,21 @@ pub enum EngineError {
     /// A lookup table or parameter has the wrong length or value.
     InvalidArgument(String),
     /// A file or stream I/O operation failed.
-    Io(String),
+    Io {
+        context: String,
+        source: std::io::Error,
+    },
     /// External sequence sorting failed.
     SequenceSort(Box<dyn std::error::Error + Send + Sync>),
+}
+
+impl EngineError {
+    fn io(context: impl Into<String>, source: std::io::Error) -> Self {
+        Self::Io {
+            context: context.into(),
+            source,
+        }
+    }
 }
 
 impl std::fmt::Display for EngineError {
@@ -46,7 +61,7 @@ impl std::fmt::Display for EngineError {
             Self::InvalidOffsets(msg) | Self::InvalidArgument(msg) => {
                 write!(f, "[validation] {msg}")
             }
-            Self::Io(msg) => write!(f, "[io] {msg}"),
+            Self::Io { context, source } => write!(f, "[io] {context}: {source}"),
             Self::SequenceSort(cause) => write!(f, "[io] sequence sort failed: {cause}"),
         }
     }
@@ -55,6 +70,7 @@ impl std::fmt::Display for EngineError {
 impl std::error::Error for EngineError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
+            Self::Io { source, .. } => Some(source),
             Self::SequenceSort(cause) => Some(cause.as_ref()),
             _ => None,
         }
@@ -136,6 +152,29 @@ fn validate_offsets(offsets: &[u32], data_len: usize) -> Result<(), EngineError>
         }
     }
     Ok(())
+}
+
+fn validate_packed_offsets(
+    offsets: &[u32],
+    data_len: usize,
+    column: &str,
+) -> Result<(), EngineError> {
+    if u32::try_from(offsets.len()).is_err() {
+        return Err(EngineError::InvalidOffsets(format!(
+            "{column}: offset count exceeds u32"
+        )));
+    }
+    if offsets.first() != Some(&0) {
+        return Err(EngineError::InvalidOffsets(format!(
+            "{column}: offsets must start at zero"
+        )));
+    }
+    if offsets.last().copied() != u32::try_from(data_len).ok() {
+        return Err(EngineError::InvalidOffsets(format!(
+            "{column}: final offset must equal data length ({data_len})"
+        )));
+    }
+    validate_offsets(offsets, data_len)
 }
 
 fn num_sequences(offsets: &[u32]) -> usize {
@@ -242,7 +281,7 @@ pub fn transform_batch(
     offsets: &[u32],
     op: TransformOp,
 ) -> Result<TransformResult, EngineError> {
-    validate_offsets(offsets, sequences.len())?;
+    validate_packed_offsets(offsets, sequences.len(), "transform sequence column")?;
 
     let mut out_data = vec![0u8; sequences.len()];
     let out_offsets: Vec<u32> = offsets.to_vec();
@@ -697,6 +736,35 @@ pub fn hash_batch(
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn io_retains_its_original_source() {
+        let error = EngineError::io("open", std::io::Error::from_raw_os_error(2));
+        let EngineError::Io { source, .. } = &error else {
+            panic!("expected I/O failure");
+        };
+        let retained = std::error::Error::source(&error).unwrap();
+        assert!(std::ptr::eq(
+            retained.downcast_ref::<std::io::Error>().unwrap(),
+            source
+        ));
+    }
+
+    #[test]
+    fn transform_requires_complete_packed_offsets() {
+        for offsets in [&[][..], &[1, 2], &[0, 1], &[0, 3], &[0, 2, 1, 2]] {
+            let result = transform_batch(b"ab", offsets, TransformOp::UpperCase);
+            assert!(matches!(result, Err(EngineError::InvalidOffsets(_))));
+        }
+
+        let empty = transform_batch(b"", &[0], TransformOp::UpperCase).unwrap();
+        assert_eq!(empty.data, b"");
+        assert_eq!(empty.offsets, [0]);
+
+        let result = transform_batch(b"ab", &[0, 0, 2], TransformOp::UpperCase).unwrap();
+        assert_eq!(result.data, b"AB");
+        assert_eq!(result.offsets, [0, 0, 2]);
+    }
 
     #[allow(clippy::cast_possible_truncation)]
     fn make_batch(seqs: &[&[u8]]) -> (Vec<u8>, Vec<u32>) {

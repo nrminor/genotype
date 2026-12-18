@@ -10,12 +10,15 @@
 mod alignment;
 mod fasta;
 mod fastq;
+mod interop;
 mod pair_sort;
 mod sequence_sort;
 
 use genotype_engine as engine;
 use napi::bindgen_prelude::*;
 use napi_derive::napi;
+
+use crate::interop::{engine_error, input_error, options_from_js};
 
 #[napi(object)]
 pub struct TransformResult {
@@ -256,13 +259,9 @@ pub struct TranslateBatchOptions {
     pub unknown_codon_char: String,
 }
 
-#[allow(clippy::needless_pass_by_value)]
-fn engine_err(e: engine::EngineError) -> napi::Error {
-    napi::Error::from_reason(e.to_string())
-}
-
 #[napi]
 pub fn grep_batch(
+    env: Env,
     sequences: &[u8],
     offsets: &[u32],
     pattern: &[u8],
@@ -279,11 +278,12 @@ pub fn grep_batch(
         search_both_strands,
     )
     .map(Into::into)
-    .map_err(engine_err)
+    .map_err(|error| engine_error(env, error))
 }
 
 #[napi]
 pub fn find_pattern_batch(
+    env: Env,
     sequences: &[u8],
     offsets: &[u32],
     pattern: &[u8],
@@ -291,7 +291,7 @@ pub fn find_pattern_batch(
     case_insensitive: bool,
 ) -> napi::Result<PatternSearchResult> {
     let r = engine::find_pattern_batch(sequences, offsets, pattern, max_edits, case_insensitive)
-        .map_err(engine_err)?;
+        .map_err(|error| engine_error(env, error))?;
     Ok(PatternSearchResult {
         starts: r.starts,
         ends: r.ends,
@@ -303,81 +303,99 @@ pub fn find_pattern_batch(
 #[napi]
 #[allow(clippy::needless_pass_by_value)]
 pub fn transform_batch(
+    env: Env,
     sequences: &[u8],
     offsets: &[u32],
-    op: TransformOp,
+    #[napi(ts_arg_type = "TransformOp")] op: Unknown<'_>,
 ) -> napi::Result<TransformResult> {
+    if op.get_type()? != ValueType::String {
+        return Err(engine_error(
+            env,
+            engine::EngineError::InvalidArgument("transform op must be a string".into()),
+        ));
+    }
+    let op = TransformOp::from_unknown(op).map_err(|error| input_error(env, error))?;
     engine::transform_batch(sequences, offsets, op.into())
         .map(Into::into)
-        .map_err(engine_err)
+        .map_err(|error| engine_error(env, error))
 }
 
 #[napi]
 #[allow(clippy::needless_pass_by_value)]
 pub fn remove_gaps_batch(
+    env: Env,
     sequences: &[u8],
     offsets: &[u32],
     gap_chars: String,
 ) -> napi::Result<TransformResult> {
     engine::remove_gaps_batch(sequences, offsets, &gap_chars)
         .map(Into::into)
-        .map_err(engine_err)
+        .map_err(|error| engine_error(env, error))
 }
 
 #[napi]
 #[allow(clippy::needless_pass_by_value)]
 pub fn replace_ambiguous_batch(
+    env: Env,
     sequences: &[u8],
     offsets: &[u32],
     replacement: String,
 ) -> napi::Result<TransformResult> {
     engine::replace_ambiguous_batch(sequences, offsets, &replacement)
         .map(Into::into)
-        .map_err(engine_err)
+        .map_err(|error| engine_error(env, error))
 }
 
 #[napi]
 #[allow(clippy::needless_pass_by_value)]
 pub fn replace_invalid_batch(
+    env: Env,
     sequences: &[u8],
     offsets: &[u32],
-    mode: ValidationMode,
+    #[napi(ts_arg_type = "ValidationMode")] mode: Unknown<'_>,
     replacement: String,
 ) -> napi::Result<TransformResult> {
+    let mode = ValidationMode::from_unknown(mode).map_err(|error| input_error(env, error))?;
     engine::replace_invalid_batch(sequences, offsets, mode.into(), &replacement)
         .map(Into::into)
-        .map_err(engine_err)
+        .map_err(|error| engine_error(env, error))
 }
 
 #[napi]
-pub fn classify_batch(sequences: &[u8], offsets: &[u32]) -> napi::Result<ClassifyResult> {
-    let r = engine::classify_batch(sequences, offsets).map_err(engine_err)?;
+pub fn classify_batch(env: Env, sequences: &[u8], offsets: &[u32]) -> napi::Result<ClassifyResult> {
+    let r = engine::classify_batch(sequences, offsets).map_err(|error| engine_error(env, error))?;
     Ok(ClassifyResult { counts: r.counts })
 }
 
 #[napi]
 #[allow(clippy::needless_pass_by_value)]
 pub fn check_valid_batch(
+    env: Env,
     sequences: &[u8],
     offsets: &[u32],
-    mode: ValidationMode,
+    #[napi(ts_arg_type = "ValidationMode")] mode: Unknown<'_>,
 ) -> napi::Result<Buffer> {
+    let mode = ValidationMode::from_unknown(mode).map_err(|error| input_error(env, error))?;
     engine::check_valid_batch(sequences, offsets, mode.into())
         .map(Into::into)
-        .map_err(engine_err)
+        .map_err(|error| engine_error(env, error))
 }
 
 #[napi]
 pub fn quality_avg_batch(
+    env: Env,
     quality: &[u8],
     offsets: &[u32],
     ascii_offset: u8,
 ) -> napi::Result<Vec<f64>> {
-    engine::quality_avg_batch(quality, offsets, ascii_offset).map_err(engine_err)
+    engine::quality_avg_batch(quality, offsets, ascii_offset)
+        .map_err(|error| engine_error(env, error))
 }
 
 #[napi]
+#[allow(clippy::too_many_arguments)]
 pub fn quality_trim_batch(
+    env: Env,
     quality: &[u8],
     offsets: &[u32],
     ascii_offset: u8,
@@ -395,11 +413,12 @@ pub fn quality_trim_batch(
         trim_start,
         trim_end,
     )
-    .map_err(engine_err)
+    .map_err(|error| engine_error(env, error))
 }
 
 #[napi]
 pub fn quality_bin_batch(
+    env: Env,
     quality: &[u8],
     offsets: &[u32],
     boundaries: &[u8],
@@ -407,11 +426,12 @@ pub fn quality_bin_batch(
 ) -> napi::Result<TransformResult> {
     engine::quality_bin_batch(quality, offsets, boundaries, representatives)
         .map(Into::into)
-        .map_err(engine_err)
+        .map_err(|error| engine_error(env, error))
 }
 
 #[napi]
 pub fn sequence_metrics_batch(
+    env: Env,
     sequences: &[u8],
     seq_offsets: &[u32],
     quality: &[u8],
@@ -428,19 +448,21 @@ pub fn sequence_metrics_batch(
         ascii_offset,
     )
     .map(Into::into)
-    .map_err(engine_err)
+    .map_err(|error| engine_error(env, error))
 }
 
 #[napi]
 #[allow(clippy::needless_pass_by_value)]
 pub fn translate_batch(
+    env: Env,
     sequences: &[u8],
     offsets: &[u32],
     translation_lut: &[u8],
     start_mask: &[u8],
     alternative_start_mask: &[u8],
-    options: TranslateBatchOptions,
+    #[napi(ts_arg_type = "TranslateBatchOptions")] options: Unknown<'_>,
 ) -> napi::Result<TransformResult> {
+    let options: TranslateBatchOptions = options_from_js(env, options)?;
     let opts = engine::translate::TranslateOptions {
         frame_offset: options.frame_offset,
         reverse: options.reverse,
@@ -470,23 +492,25 @@ pub fn translate_batch(
         &opts,
     )
     .map(Into::into)
-    .map_err(engine_err)
+    .map_err(|error| engine_error(env, error))
 }
 
 #[napi]
 pub fn hash_batch(
+    env: Env,
     sequences: &[u8],
     offsets: &[u32],
     case_insensitive: bool,
 ) -> napi::Result<Buffer> {
     engine::hash_batch(sequences, offsets, case_insensitive)
         .map(Into::into)
-        .map_err(engine_err)
+        .map_err(|error| engine_error(env, error))
 }
 
 #[napi]
 #[allow(clippy::too_many_arguments, clippy::needless_pass_by_value)]
 pub fn merge_paired_reads_batch(
+    env: Env,
     pair_ids: &[u8],
     pair_id_offsets: &[u32],
     r1_sequences: &[u8],
@@ -497,8 +521,9 @@ pub fn merge_paired_reads_batch(
     r2_sequence_offsets: &[u32],
     r2_quality: &[u8],
     r2_quality_offsets: &[u32],
-    options: PairedReadMergeOptions,
+    #[napi(ts_arg_type = "PairedReadMergeOptions")] options: Unknown<'_>,
 ) -> napi::Result<PairedReadMergeResult> {
+    let options: PairedReadMergeOptions = options_from_js(env, options)?;
     engine::paired_merge::merge_paired_reads_batch(
         pair_ids,
         pair_id_offsets,
@@ -513,5 +538,5 @@ pub fn merge_paired_reads_batch(
         options.into(),
     )
     .map(Into::into)
-    .map_err(engine_err)
+    .map_err(|error| engine_error(env, error))
 }

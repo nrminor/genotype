@@ -1,4 +1,4 @@
-declare module "@genotype-ts/engine-wasm" {
-  const init: () => Promise<unknown> | unknown;
-  export default init;
-}
+import type * as Bindings from "../../../../crates/wasm-adapter/pkg/genotype_wasm";
+export type WasmModule = typeof Bindings;
+export * from "../../../../crates/wasm-adapter/pkg/genotype_wasm";
+export { default } from "../../../../crates/wasm-adapter/pkg/genotype_wasm";

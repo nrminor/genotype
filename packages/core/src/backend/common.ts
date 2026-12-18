@@ -6,7 +6,8 @@
  * (node-native.ts, wasm.ts) that both need to reference BackendService.
  */
 
-import { Context, Effect, Layer, Schema } from "effect";
+import { Context, Effect, Layer, Schema, Stream } from "effect";
+import { type BackendError, BackendUnavailableError } from "../internal/backend-errors";
 import type {
   ClassifyResult,
   PatternSearchResult,
@@ -22,24 +23,16 @@ import type {
   AlignmentReaderHandle,
   FastaReaderHandle,
   FastaWriterHandle,
+  FastqBatch,
   FastqSequenceSortOptions,
   FastqSequenceSorterHandle,
   PairSortOptions,
   PairedSequenceSorterHandle,
-  FastqReaderHandle,
-  FastqWriterHandle,
   FindPatternBatchOptions,
   GrepBatchOptions,
 } from "./types";
 
-/** Backend method does not exist on this backend (null backend, or method not implemented). */
-export class BackendUnavailableError extends Schema.TaggedError<BackendUnavailableError>()(
-  "BackendUnavailableError",
-  {
-    method: Schema.String,
-    message: Schema.String,
-  }
-) {}
+export { BackendError, BackendIOError, BackendUnavailableError } from "../internal/backend-errors";
 
 export class NativeAddonNotFoundError extends Schema.TaggedError<NativeAddonNotFoundError>()(
   "NativeAddonNotFoundError",
@@ -51,23 +44,29 @@ export class NativeAddonLoadError extends Schema.TaggedError<NativeAddonLoadErro
   { message: Schema.String, cause: Schema.Defect() }
 ) {}
 
-/** Backend operation was attempted but failed due to I/O (file not found, permission denied, etc). */
-export class BackendIOError extends Schema.TaggedError<BackendIOError>()("BackendIOError", {
-  method: Schema.String,
-  message: Schema.String,
-}) {}
+const RecordLimit = Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 0xffff_fffe }));
+const ByteTarget = Schema.Int.check(
+  Schema.isBetween({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER })
+);
 
-/** Backend operation was attempted but the data failed validation (corrupt, malformed, etc). */
-export class BackendValidationError extends Schema.TaggedError<BackendValidationError>()(
-  "BackendValidationError",
-  {
-    method: Schema.String,
-    message: Schema.String,
-  }
-) {}
+export const BatchLimits = Schema.Struct({
+  maxRecords: RecordLimit,
+  targetBytes: ByteTarget,
+});
+export type BatchLimits = typeof BatchLimits.Type;
 
-/** Union of all backend error types. */
-export type BackendError = BackendUnavailableError | BackendIOError | BackendValidationError;
+export const FastqWriteOptions = Schema.Struct({
+  compress: Schema.Boolean,
+});
+export type FastqWriteOptions = typeof FastqWriteOptions.Type;
+
+function unavailable() {
+  return Effect.fail(new BackendUnavailableError({ message: "No accelerated backend available" }));
+}
+
+function unavailableStream() {
+  return Stream.fromEffect(unavailable());
+}
 
 /** The full service interface for genotype compute backends. */
 export class BackendService extends Context.Service<
@@ -186,24 +185,33 @@ export class BackendService extends Context.Service<
       options: PairedReadMergeOptions
     ): Effect.Effect<PairedReadMergeResult, BackendError>;
 
+    readFastqBatches(path: string, limits: BatchLimits): Stream.Stream<FastqBatch, BackendError>;
+
+    readFastqBatchesFromBytes(
+      bytes: Uint8Array,
+      limits: BatchLimits
+    ): Stream.Stream<FastqBatch, BackendError>;
+
+    writeFastqBatches<E, R>(
+      batches: Stream.Stream<FastqBatch, E, R>,
+      path: string,
+      options: FastqWriteOptions
+    ): Effect.Effect<void, E | BackendError, R>;
+
+    encodeFastqBatches<E, R>(
+      batches: Stream.Stream<FastqBatch, E, R>,
+      options: FastqWriteOptions
+    ): Effect.Effect<Uint8Array, E | BackendError, R>;
+
     createAlignmentReaderFromPath(path: string): Effect.Effect<AlignmentReaderHandle, BackendError>;
 
     createAlignmentReaderFromBytes(
       bytes: Uint8Array
     ): Effect.Effect<AlignmentReaderHandle, BackendError>;
 
-    createFastqReaderFromPath(path: string): Effect.Effect<FastqReaderHandle, BackendError>;
-
-    createFastqReaderFromBytes(bytes: Uint8Array): Effect.Effect<FastqReaderHandle, BackendError>;
-
     createFastaReaderFromPath(path: string): Effect.Effect<FastaReaderHandle, BackendError>;
 
     createFastaReaderFromBytes(bytes: Uint8Array): Effect.Effect<FastaReaderHandle, BackendError>;
-
-    createFastqWriter(
-      path: string | null,
-      compress: boolean
-    ): Effect.Effect<FastqWriterHandle, BackendError>;
 
     createFastaWriter(
       path: string | null,
@@ -224,39 +232,32 @@ export class BackendService extends Context.Service<
     BackendService,
     BackendService.of({
       kind: "none",
-      grepBatch: () => unavailable("grepBatch"),
-      findPatternBatch: () => unavailable("findPatternBatch"),
-      transformBatch: () => unavailable("transformBatch"),
-      removeGapsBatch: () => unavailable("removeGapsBatch"),
-      replaceAmbiguousBatch: () => unavailable("replaceAmbiguousBatch"),
-      replaceInvalidBatch: () => unavailable("replaceInvalidBatch"),
-      classifyBatch: () => unavailable("classifyBatch"),
-      checkValidBatch: () => unavailable("checkValidBatch"),
-      qualityAvgBatch: () => unavailable("qualityAvgBatch"),
-      qualityTrimBatch: () => unavailable("qualityTrimBatch"),
-      qualityBinBatch: () => unavailable("qualityBinBatch"),
-      sequenceMetricsBatch: () => unavailable("sequenceMetricsBatch"),
-      translateBatch: () => unavailable("translateBatch"),
-      hashBatch: () => unavailable("hashBatch"),
-      mergePairedReadsBatch: () => unavailable("mergePairedReadsBatch"),
-      createAlignmentReaderFromPath: () => unavailable("createAlignmentReaderFromPath"),
-      createAlignmentReaderFromBytes: () => unavailable("createAlignmentReaderFromBytes"),
-      createFastqReaderFromPath: () => unavailable("createFastqReaderFromPath"),
-      createFastqReaderFromBytes: () => unavailable("createFastqReaderFromBytes"),
-      createFastaReaderFromPath: () => unavailable("createFastaReaderFromPath"),
-      createFastaReaderFromBytes: () => unavailable("createFastaReaderFromBytes"),
-      createFastqWriter: () => unavailable("createFastqWriter"),
-      createFastaWriter: () => unavailable("createFastaWriter"),
-      createFastqSequenceSorter: () => unavailable("createFastqSequenceSorter"),
-      createPairedSequenceSorter: () => unavailable("createPairedSequenceSorter"),
+      grepBatch: unavailable,
+      findPatternBatch: unavailable,
+      transformBatch: unavailable,
+      removeGapsBatch: unavailable,
+      replaceAmbiguousBatch: unavailable,
+      replaceInvalidBatch: unavailable,
+      classifyBatch: unavailable,
+      checkValidBatch: unavailable,
+      qualityAvgBatch: unavailable,
+      qualityTrimBatch: unavailable,
+      qualityBinBatch: unavailable,
+      sequenceMetricsBatch: unavailable,
+      translateBatch: unavailable,
+      hashBatch: unavailable,
+      mergePairedReadsBatch: unavailable,
+      readFastqBatches: unavailableStream,
+      readFastqBatchesFromBytes: unavailableStream,
+      writeFastqBatches: unavailable,
+      encodeFastqBatches: unavailable,
+      createAlignmentReaderFromPath: unavailable,
+      createAlignmentReaderFromBytes: unavailable,
+      createFastaReaderFromPath: unavailable,
+      createFastaReaderFromBytes: unavailable,
+      createFastaWriter: unavailable,
+      createFastqSequenceSorter: unavailable,
+      createPairedSequenceSorter: unavailable,
     })
   );
 }
-
-const unavailable = (method: string) =>
-  Effect.fail(
-    new BackendUnavailableError({
-      method,
-      message: `No accelerated backend available for ${method}`,
-    })
-  );

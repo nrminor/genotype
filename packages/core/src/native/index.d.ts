@@ -24,7 +24,8 @@ export declare class FastaWriter {
 export declare class FastqReader {
   static open(path: string): FastqReader
   static openBytes(data: Buffer): FastqReader
-  readBatch(maxRecords: number): FastqBatch | null
+  readBatch(maxRecords: number, targetBytes: number): FastqBatch | null
+  dispose(): void
 }
 
 export declare class FastqSequenceSorter {
@@ -40,6 +41,7 @@ export declare class FastqWriter {
   static openBytes(compress: boolean): FastqWriter
   writeBatch(nameData: Uint8Array, nameOffsets: Uint32Array, descriptionData: Uint8Array, descriptionOffsets: Uint32Array, sequenceData: Uint8Array, sequenceOffsets: Uint32Array, qualityData: Uint8Array, qualityOffsets: Uint32Array, count: number): void
   finish(): Buffer | null
+  dispose(): void
 }
 
 export declare class PairedFastqSequenceSorter {

@@ -97,15 +97,15 @@ impl AlignmentReader {
     /// Returns `EngineError::InvalidArgument` if the file cannot be
     /// opened or the header cannot be parsed.
     pub fn open_from_path(path: &str) -> Result<Self, EngineError> {
-        let mut file = File::open(path)
-            .map_err(|e| EngineError::Io(format!("failed to open '{path}': {e}")))?;
+        let mut file =
+            File::open(path).map_err(|e| EngineError::io(format!("failed to open '{path}'"), e))?;
 
         let mut magic = [0u8; 2];
-        let n = file.read(&mut magic).map_err(|e| {
-            EngineError::Io(format!("failed to read magic bytes from '{path}': {e}"))
-        })?;
+        let n = file
+            .read(&mut magic)
+            .map_err(|e| EngineError::io(format!("failed to read magic bytes from '{path}'"), e))?;
         file.seek(std::io::SeekFrom::Start(0))
-            .map_err(|e| EngineError::Io(format!("failed to seek in '{path}': {e}")))?;
+            .map_err(|e| EngineError::io(format!("failed to seek in '{path}'"), e))?;
 
         let is_bgzf = n >= 2 && magic[0] == 0x1f && magic[1] == 0x8b;
 
@@ -133,9 +133,9 @@ impl AlignmentReader {
             let cursor = Cursor::new(bytes);
             let mut reader = bam::io::Reader::new(cursor);
 
-            let header = reader.read_header().map_err(|e| {
-                EngineError::Io(format!("failed to read BAM header from buffer: {e}"))
-            })?;
+            let header = reader
+                .read_header()
+                .map_err(|e| EngineError::io("failed to read BAM header from buffer", e))?;
 
             let reference_names = resolve_reference_names(&header);
 
@@ -150,9 +150,9 @@ impl AlignmentReader {
             let cursor = Cursor::new(bytes);
             let mut reader = sam::io::Reader::new(BufReader::new(cursor));
 
-            let header = reader.read_header().map_err(|e| {
-                EngineError::Io(format!("failed to read SAM header from buffer: {e}"))
-            })?;
+            let header = reader
+                .read_header()
+                .map_err(|e| EngineError::io("failed to read SAM header from buffer", e))?;
 
             let reference_names = resolve_reference_names(&header);
 
@@ -315,9 +315,9 @@ impl AlignmentReader {
     fn open_bam_from_file(file: File, path: &str) -> Result<Self, EngineError> {
         let mut reader = bam::io::Reader::new(BufReader::new(file));
 
-        let header = reader.read_header().map_err(|e| {
-            EngineError::Io(format!("failed to read BAM header from '{path}': {e}"))
-        })?;
+        let header = reader
+            .read_header()
+            .map_err(|e| EngineError::io(format!("failed to read BAM header from '{path}'"), e))?;
 
         let reference_names = resolve_reference_names(&header);
 
@@ -333,9 +333,9 @@ impl AlignmentReader {
     fn open_sam_from_file(file: File, path: &str) -> Result<Self, EngineError> {
         let mut reader = sam::io::Reader::new(BufReader::new(file));
 
-        let header = reader.read_header().map_err(|e| {
-            EngineError::Io(format!("failed to read SAM header from '{path}': {e}"))
-        })?;
+        let header = reader
+            .read_header()
+            .map_err(|e| EngineError::io(format!("failed to read SAM header from '{path}'"), e))?;
 
         let reference_names = resolve_reference_names(&header);
 
@@ -352,16 +352,16 @@ impl AlignmentReader {
         match &mut self.inner {
             ReaderInner::BamFile(r) => r
                 .read_record_buf(&self.header, &mut self.record_buf)
-                .map_err(|e| EngineError::Io(format!("BAM read error: {e}"))),
+                .map_err(|e| EngineError::io("BAM read error", e)),
             ReaderInner::BamBytes(r) => r
                 .read_record_buf(&self.header, &mut self.record_buf)
-                .map_err(|e| EngineError::Io(format!("BAM read error: {e}"))),
+                .map_err(|e| EngineError::io("BAM read error", e)),
             ReaderInner::SamFile(r) => r
                 .read_record_buf(&self.header, &mut self.record_buf)
-                .map_err(|e| EngineError::Io(format!("SAM read error: {e}"))),
+                .map_err(|e| EngineError::io("SAM read error", e)),
             ReaderInner::SamBytes(r) => r
                 .read_record_buf(&self.header, &mut self.record_buf)
-                .map_err(|e| EngineError::Io(format!("SAM read error: {e}"))),
+                .map_err(|e| EngineError::io("SAM read error", e)),
         }
     }
 }

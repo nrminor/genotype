@@ -1,5 +1,5 @@
 import { type } from "arktype";
-import { Effect } from "effect";
+import { Effect, Result } from "effect";
 import {
   BackendService,
   BackendUnavailableError,
@@ -255,7 +255,6 @@ export class SequenceSorter {
     );
     if (backend === "none")
       throw new BackendUnavailableError({
-        method: "createFastqSequenceSorter",
         message: "named sorting requires a native or WASM backend",
       });
     if (backend === "wasm" && (mode === "external" || spillSettings)) {
@@ -277,11 +276,9 @@ export class SequenceSorter {
         if (codec?.quality !== undefined)
           throw new ValidationError("FASTA sorting does not accept a quality codec");
       });
-      for await (const batch of packFastqBatches(
-        input,
-        NATIVE_SORT_INPUT_BYTES,
-        NATIVE_SORT_INPUT_RECORDS
-      )) {
+      const batches = packFastqBatches(input, NATIVE_SORT_INPUT_BYTES, NATIVE_SORT_INPUT_RECORDS);
+      for await (const batch of batches) {
+        if (Result.isFailure(batch)) throw batch.failure;
         sorter ??= await createFastqSequenceSorter({
           order,
           memoryBudget,
@@ -294,7 +291,7 @@ export class SequenceSorter {
           qualityEncoding: inputFormat.value === "fastq" ? encoding : undefined,
           codec,
         });
-        await sorter.pushBatch(batch);
+        await sorter.pushBatch(batch.success);
       }
 
       if (sorter === undefined) return;

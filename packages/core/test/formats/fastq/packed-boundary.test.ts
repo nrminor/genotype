@@ -1,8 +1,8 @@
 import { describe, expect, test } from "vitest";
-import { Schema } from "effect";
+import { Result, Schema } from "effect";
 import type { FastqBatch } from "../../../src/backend/types";
 import {
-  admitFastqBatch,
+  admitFastqRecords,
   checkFastqBatch,
   materializeFastqBatch,
 } from "../../../src/internal/fastq-batch";
@@ -24,7 +24,7 @@ function batch(): FastqBatch {
 describe("packed FASTQ boundary", () => {
   test("copies Buffer columns and does not retain offsets", () => {
     const source = batch();
-    const records = admitFastqBatch(checkFastqBatch(source), "phred33");
+    const records = Result.getOrThrow(admitFastqRecords(checkFastqBatch(source), "phred33", 0));
     source.sequenceData[0] = 84;
     source.qualityData[0] = 73;
     source.nameData[0] = 122;
@@ -40,7 +40,8 @@ describe("packed FASTQ boundary", () => {
   test("rejects row two before publishing any result", () => {
     const source = batch();
     source.qualityData[1] = 32;
-    expect(() => admitFastqBatch(checkFastqBatch(source), "phred33")).toThrow(Schema.SchemaError);
+    const result = admitFastqRecords(checkFastqBatch(source), "phred33", 0);
+    expect(Result.isFailure(result) && Schema.isSchemaError(result.failure)).toBe(true);
   });
 
   test("operation output allows omitted IDs, but reader input does not", () => {
@@ -49,13 +50,14 @@ describe("packed FASTQ boundary", () => {
     source.nameOffsets = new Uint32Array([0, 0, 0]);
     const checked = checkFastqBatch(source);
     expect(materializeFastqBatch(checked, "phred33").map((r) => r.id)).toEqual(["", ""]);
-    expect(() => admitFastqBatch(checked, "phred33")).toThrow(Schema.SchemaError);
+    expect(Result.isFailure(admitFastqRecords(checked, "phred33", 0))).toBe(true);
   });
 
   test("rejects malformed UTF-8 at reader admission", () => {
     const source = batch();
     source.nameData[1] = 255;
-    expect(() => admitFastqBatch(checkFastqBatch(source), "phred33")).toThrow(Schema.SchemaError);
+    const result = admitFastqRecords(checkFastqBatch(source), "phred33", 0);
+    expect(Result.isFailure(result) && Schema.isSchemaError(result.failure)).toBe(true);
   });
 
   test.each(["name", "description", "sequence", "quality"] as const)(
@@ -91,15 +93,13 @@ describe("packed FASTQ boundary", () => {
       source[`${name}Data`] = new Uint8Array();
       source[`${name}Offsets`] = new Uint32Array([0]);
     }
-    expect(admitFastqBatch(checkFastqBatch(source), "phred33")).toEqual([]);
+    expect(Result.getOrThrow(admitFastqRecords(checkFastqBatch(source), "phred33", 0))).toEqual([]);
   });
   test.each(["null", "42", "{}", "[]"])(
     "rejects malformed outer reply %s as SchemaError",
     (json) => {
       const value: unknown = JSON.parse(json);
-      // The backend boundary accepts a typed reply but must still reject malformed runtime values.
-      const call = Reflect.apply.bind(Reflect.apply, checkFastqBatch, undefined, [value]);
-      expect(call).toThrow(Schema.SchemaError);
+      expect(() => checkFastqBatch(value)).toThrow(Schema.SchemaError);
     }
   );
 });

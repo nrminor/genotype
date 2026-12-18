@@ -4,6 +4,8 @@ use genotype_engine as engine;
 use napi::bindgen_prelude::*;
 use napi_derive::napi;
 
+use crate::interop::engine_error;
+
 #[napi(object)]
 pub struct ReferenceSequenceInfo {
     pub name: String,
@@ -56,40 +58,41 @@ pub struct AlignmentReader {
     inner: engine::alignment::AlignmentReader,
 }
 
-#[allow(clippy::needless_pass_by_value)]
-fn engine_err(e: engine::EngineError) -> napi::Error {
-    napi::Error::from_reason(e.to_string())
-}
-
 #[napi]
 impl AlignmentReader {
     #[napi(factory)]
     #[allow(clippy::needless_pass_by_value)]
-    pub fn open(path: String) -> napi::Result<Self> {
-        let inner =
-            engine::alignment::AlignmentReader::open_from_path(&path).map_err(engine_err)?;
+    pub fn open(env: Env, path: String) -> napi::Result<Self> {
+        let inner = engine::alignment::AlignmentReader::open_from_path(&path)
+            .map_err(|error| engine_error(env, error))?;
         Ok(Self { inner })
     }
 
     #[napi(factory)]
     #[allow(clippy::needless_pass_by_value)]
-    pub fn open_bytes(data: Buffer) -> napi::Result<Self> {
+    pub fn open_bytes(env: Env, data: Buffer) -> napi::Result<Self> {
         let inner = engine::alignment::AlignmentReader::open_from_bytes(data.to_vec())
-            .map_err(engine_err)?;
+            .map_err(|error| engine_error(env, error))?;
         Ok(Self { inner })
     }
 
     #[napi]
-    pub fn read_batch(&mut self, max_records: u32) -> napi::Result<Option<AlignmentBatch>> {
+    pub fn read_batch(
+        &mut self,
+        env: Env,
+        max_records: u32,
+    ) -> napi::Result<Option<AlignmentBatch>> {
         self.inner
             .read_batch(max_records)
             .map(|opt| opt.map(Into::into))
-            .map_err(engine_err)
+            .map_err(|error| engine_error(env, error))
     }
 
     #[napi]
-    pub fn header_text(&self) -> napi::Result<String> {
-        self.inner.header_text().map_err(engine_err)
+    pub fn header_text(&self, env: Env) -> napi::Result<String> {
+        self.inner
+            .header_text()
+            .map_err(|error| engine_error(env, error))
     }
 
     #[napi]

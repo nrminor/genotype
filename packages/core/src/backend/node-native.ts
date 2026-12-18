@@ -14,16 +14,29 @@
 
 import { createRequire } from "node:module";
 import { arch, platform, report } from "node:process";
-import { Effect, Layer } from "effect";
+import { Cause, Effect, Layer, Predicate, Schema, Stream } from "effect";
 import {
   BackendService,
-  BackendIOError,
   BackendUnavailableError,
-  BackendValidationError,
   NativeAddonNotFoundError,
   NativeAddonLoadError,
-  type BackendError,
+  type BatchLimits,
+  type FastqWriteOptions,
 } from "./common";
+import {
+  type BackendBoundaryError,
+  backendError,
+  decodeEncodedBytesReply,
+  finishError,
+  openError,
+  readError,
+} from "../internal/backend-errors";
+import * as Transport from "../internal/backend-transport";
+import type {
+  FastqBatch as NativeFastqBatch,
+  FastqReader as NativeFastqReader,
+  FastqWriter as NativeFastqWriter,
+} from "../native";
 import type {
   ClassifyResult,
   PairedReadMergeOptions,
@@ -47,8 +60,6 @@ import type {
   PairBatch,
   PairSortOptions,
   PairedSequenceSorterHandle,
-  FastqReaderHandle,
-  FastqWriterHandle,
   ReferenceSequenceInfo,
 } from "./types";
 
@@ -67,17 +78,6 @@ export const nativeTarget =
           ?.glibcVersionRuntime
       ? "linux-x64-gnu"
       : undefined;
-
-function classifyEngineError(method: string, e: unknown): BackendError {
-  const msg = e instanceof Error ? e.message : String(e);
-  if (msg.startsWith("[io] ")) {
-    return new BackendIOError({ method, message: msg.slice(5) });
-  }
-  if (msg.startsWith("[validation] ")) {
-    return new BackendValidationError({ method, message: msg.slice(13) });
-  }
-  return new BackendUnavailableError({ method, message: msg });
-}
 
 // ---------------------------------------------------------------------------
 
@@ -228,22 +228,6 @@ interface NativeAlignmentModule {
   };
 }
 
-interface NativeFastqBatch {
-  count: number;
-  nameData: Buffer;
-  nameOffsets: number[];
-  descriptionData: Buffer;
-  descriptionOffsets: number[];
-  sequenceData: Buffer;
-  sequenceOffsets: number[];
-  qualityData: Buffer;
-  qualityOffsets: number[];
-}
-
-interface NativeFastqReader {
-  readBatch(maxRecords: number): NativeFastqBatch | null;
-}
-
 interface NativeFastqModule {
   FastqReader: {
     open(path: string): NativeFastqReader;
@@ -277,21 +261,6 @@ interface NativeFastqWriterModule {
     open(path: string, compress: boolean): NativeFastqWriter;
     openBytes(compress: boolean): NativeFastqWriter;
   };
-}
-
-interface NativeFastqWriter {
-  writeBatch(
-    nameData: Uint8Array,
-    nameOffsets: Uint32Array,
-    descriptionData: Uint8Array,
-    descriptionOffsets: Uint32Array,
-    sequenceData: Uint8Array,
-    sequenceOffsets: Uint32Array,
-    qualityData: Uint8Array,
-    qualityOffsets: Uint32Array,
-    count: number
-  ): void;
-  finish(): Buffer | null;
 }
 
 interface NativeFastqSequenceSorter {
@@ -372,20 +341,6 @@ function toNativePairBatch(batch: PairBatch): NativePairBatch {
   };
 }
 
-function fromNativeFastqBatch(batch: NativeFastqBatch): FastqBatch {
-  return {
-    count: batch.count,
-    nameData: batch.nameData,
-    nameOffsets: Uint32Array.from(batch.nameOffsets),
-    descriptionData: batch.descriptionData,
-    descriptionOffsets: Uint32Array.from(batch.descriptionOffsets),
-    sequenceData: batch.sequenceData,
-    sequenceOffsets: Uint32Array.from(batch.sequenceOffsets),
-    qualityData: batch.qualityData,
-    qualityOffsets: Uint32Array.from(batch.qualityOffsets),
-  };
-}
-
 function fromNativePairBatch(batch: NativePairBatch): PairBatch {
   return {
     pairIdData: batch.pairIdData,
@@ -396,8 +351,8 @@ function fromNativePairBatch(batch: NativePairBatch): PairBatch {
     r2DescriptionPresent: batch.r2DescriptionPresent,
     r1Encoding: batch.r1Encoding,
     r2Encoding: batch.r2Encoding,
-    r1: fromNativeFastqBatch(batch.r1),
-    r2: fromNativeFastqBatch(batch.r2),
+    r1: extractFastq(batch.r1),
+    r2: extractFastq(batch.r2),
   };
 }
 
@@ -590,26 +545,139 @@ function wrapAlignmentReader(reader: NativeAlignmentReader): AlignmentReaderHand
 
 // ---------------------------------------------------------------------------
 
-function wrapFastqReader(reader: NativeFastqReader): FastqReaderHandle {
+// Validate N-API's number[] before narrowing. Uint32Array.from alone would
+// silently accept fractional, negative and overflowing offsets.
+function nativeOffsets(offsets: number[]) {
+  if (!Array.isArray(offsets)) throw new TypeError("Expected native offsets");
+  const result = new Uint32Array(offsets.length);
+  for (let i = 0; i < result.length; i++) {
+    const value = offsets[i]!;
+    if (!Number.isInteger(value) || value < 0 || value > 0xffff_ffff) {
+      throw new RangeError("Invalid native offset");
+    }
+    result[i] = value;
+  }
+  return result;
+}
+
+function extractFastq(batch: NativeFastqBatch): FastqBatch {
   return {
-    async readBatch(maxRecords: number): Promise<FastqBatch | null> {
-      const batch = reader.readBatch(maxRecords);
-      if (batch === null) return null;
-      return {
-        count: batch.count,
-        nameData: batch.nameData,
-        nameOffsets: Uint32Array.from(batch.nameOffsets),
-        descriptionData: batch.descriptionData,
-        descriptionOffsets: Uint32Array.from(batch.descriptionOffsets),
-        sequenceData: batch.sequenceData,
-        sequenceOffsets: Uint32Array.from(batch.sequenceOffsets),
-        qualityData: batch.qualityData,
-        qualityOffsets: Uint32Array.from(batch.qualityOffsets),
-      };
-    },
-    close() {},
+    count: batch.count,
+    nameData: batch.nameData,
+    nameOffsets: nativeOffsets(batch.nameOffsets),
+    descriptionData: batch.descriptionData,
+    descriptionOffsets: nativeOffsets(batch.descriptionOffsets),
+    sequenceData: batch.sequenceData,
+    sequenceOffsets: nativeOffsets(batch.sequenceOffsets),
+    qualityData: batch.qualityData,
+    qualityOffsets: nativeOffsets(batch.qualityOffsets),
   };
 }
+
+const transformBatch = Effect.fn("Native.transformBatch")(function* (
+  kernel: NativeKernel,
+  sequences: Uint8Array,
+  offsets: Uint32Array,
+  op: TransformOp
+) {
+  yield* Transport.checkTransform(sequences, offsets);
+  const transform = () => kernel.transformBatch(toBufferView(sequences), offsets, op);
+  const raw = yield* Effect.try({ try: transform, catch: backendError });
+  const extract = () => ({ data: raw.data, offsets: nativeOffsets(raw.offsets) });
+  return yield* Transport.transformReply(raw, extract, offsets);
+});
+
+const Method = Schema.declare(Predicate.isFunction);
+const isDisposable = Schema.is(Schema.Struct({ dispose: Method }));
+const canRead = Schema.is(Schema.Struct({ readBatch: Method }));
+const canWrite = Schema.is(Schema.Struct({ writeBatch: Method, finish: Method }));
+
+const disposeFastqReader = (reader: NativeFastqReader) => Effect.sync(() => reader.dispose());
+
+function pullFastqBatches(reader: NativeFastqReader, limits: BatchLimits) {
+  const read = () => reader.readBatch(limits.maxRecords, limits.targetBytes);
+  const pull = Effect.gen(function* () {
+    const raw = yield* Effect.try({ try: read, catch: readError });
+    if (Predicate.isNull(raw)) return yield* Cause.done();
+    return yield* Transport.readerReply(raw, () => extractFastq(raw), limits);
+  });
+  return Stream.fromEffectRepeat(pull);
+}
+
+function acquireFastq<A extends NativeFastqReader | NativeFastqWriter>(open: () => A) {
+  return Effect.try({ try: open, catch: openError }).pipe(
+    Effect.flatMap((owner) => Transport.checkReply(owner, isDisposable, "open"))
+  );
+}
+
+const openFastqBatches = Effect.fnUntraced(function* (
+  mod: NativeFastqModule,
+  source: string | Uint8Array,
+  limits: BatchLimits
+) {
+  const budget = yield* Transport.readLimits(limits);
+  const open = Predicate.isString(source)
+    ? () => mod.FastqReader.open(source)
+    : () => mod.FastqReader.openBytes(toBufferView(source));
+  const reader = yield* Effect.acquireRelease(acquireFastq(open), disposeFastqReader);
+  yield* Transport.checkReply(reader, canRead, "open");
+  return pullFastqBatches(reader, budget);
+});
+
+function sendFastqBatch(writer: NativeFastqWriter, batch: FastqBatch) {
+  return writer.writeBatch(
+    batch.nameData,
+    batch.nameOffsets,
+    batch.descriptionData,
+    batch.descriptionOffsets,
+    batch.sequenceData,
+    batch.sequenceOffsets,
+    batch.qualityData,
+    batch.qualityOffsets,
+    batch.count
+  );
+}
+
+const disposeFastqWriter = (writer: NativeFastqWriter) => Effect.sync(() => writer.dispose());
+
+function writeFastq<A, E, R>(
+  open: () => NativeFastqWriter,
+  batches: Stream.Stream<FastqBatch, E, R>,
+  decodeFinish: (reply: unknown) => Effect.Effect<A, BackendBoundaryError>
+) {
+  const consume = Effect.fnUntraced(function* (writer: NativeFastqWriter) {
+    yield* Transport.checkReply(writer, canWrite, "open");
+    yield* Transport.writeBatches(batches, (batch) => sendFastqBatch(writer, batch));
+    const reply = yield* Effect.try({ try: () => writer.finish(), catch: finishError });
+    return yield* decodeFinish(reply);
+  });
+  return Effect.acquireUseRelease(acquireFastq(open), consume, disposeFastqWriter);
+}
+
+const decodeFileFinish = (reply: unknown) =>
+  Transport.checkReply(reply, Predicate.isNull, "finish").pipe(Effect.asVoid);
+
+const writeFastqBatches = Effect.fn("Native.writeFastqBatches")(function* <E, R>(
+  mod: NativeFastqWriterModule,
+  batches: Stream.Stream<FastqBatch, E, R>,
+  path: string,
+  options: FastqWriteOptions
+) {
+  const { compress } = yield* Transport.writeOptions(options);
+  yield* Transport.filePath(path);
+  const open = () => mod.FastqWriter.open(path, compress);
+  yield* writeFastq(open, batches, decodeFileFinish);
+});
+
+const encodeFastqBatches = Effect.fn("Native.encodeFastqBatches")(function* <E, R>(
+  mod: NativeFastqWriterModule,
+  batches: Stream.Stream<FastqBatch, E, R>,
+  options: FastqWriteOptions
+) {
+  const { compress } = yield* Transport.writeOptions(options);
+  const open = () => mod.FastqWriter.openBytes(compress);
+  return yield* writeFastq(open, batches, decodeEncodedBytesReply);
+});
 
 function wrapFastaReader(reader: NativeFastaReader): FastaReaderHandle {
   return {
@@ -627,27 +695,6 @@ function wrapFastaReader(reader: NativeFastaReader): FastaReaderHandle {
       };
     },
     close() {},
-  };
-}
-
-function wrapFastqWriter(writer: NativeFastqWriter): FastqWriterHandle {
-  return {
-    async writeBatch(batch: FastqBatch): Promise<void> {
-      writer.writeBatch(
-        batch.nameData,
-        batch.nameOffsets,
-        batch.descriptionData,
-        batch.descriptionOffsets,
-        batch.sequenceData,
-        batch.sequenceOffsets,
-        batch.qualityData,
-        batch.qualityOffsets,
-        batch.count
-      );
-    },
-    async finish(): Promise<Uint8Array | null> {
-      return writer.finish();
-    },
   };
 }
 
@@ -672,17 +719,7 @@ function wrapFastqSequenceSorter(sorter: NativeFastqSequenceSorter): FastqSequen
     async readBatch(maxRecords: number): Promise<FastqBatch | null> {
       const batch = await sorter.readBatch(maxRecords);
       if (batch === null) return null;
-      return {
-        count: batch.count,
-        nameData: batch.nameData,
-        nameOffsets: Uint32Array.from(batch.nameOffsets),
-        descriptionData: batch.descriptionData,
-        descriptionOffsets: Uint32Array.from(batch.descriptionOffsets),
-        sequenceData: batch.sequenceData,
-        sequenceOffsets: Uint32Array.from(batch.sequenceOffsets),
-        qualityData: batch.qualityData,
-        qualityOffsets: Uint32Array.from(batch.qualityOffsets),
-      };
+      return extractFastq(batch);
     },
     async close() {
       await sorter.close();
@@ -719,13 +756,8 @@ function buildFromKernel(
   fastqSequenceSorterMod: NativeFastqSequenceSorterModule | undefined,
   pairSorterMod: NativePairSorterModule | undefined
 ) {
-  const unavailable = (method: string) =>
-    Effect.fail(
-      new BackendUnavailableError({
-        method,
-        message: `node-native backend does not support ${method}`,
-      })
-    );
+  const unavailable = () =>
+    Effect.fail(new BackendUnavailableError({ message: "Capability missing from native addon" }));
 
   return BackendService.of({
     kind: "node-native",
@@ -740,7 +772,7 @@ function buildFromKernel(
             options.caseInsensitive,
             options.searchBothStrands
           ),
-        catch: (e) => classifyEngineError("grepBatch", e),
+        catch: backendError,
       }),
     findPatternBatch: (sequences, offsets, pattern, options) =>
       Effect.try({
@@ -754,18 +786,32 @@ function buildFromKernel(
               options.caseInsensitive
             )
           ),
-        catch: (e) => classifyEngineError("findPatternBatch", e),
+        catch: backendError,
       }),
-    transformBatch: (sequences, offsets, op) =>
-      Effect.try({
-        try: () => wrapTransformResult(k.transformBatch(toBufferView(sequences), offsets, op)),
-        catch: (e) => classifyEngineError("transformBatch", e),
-      }),
+    transformBatch: (sequences, offsets, op) => transformBatch(k, sequences, offsets, op),
+    readFastqBatches: (path, limits) => {
+      if (!fastqMod) return Stream.fromEffect(unavailable());
+      const open = Transport.filePath(path).pipe(
+        Effect.flatMap((file) => openFastqBatches(fastqMod, file, limits))
+      );
+      return Stream.unwrap(open);
+    },
+    readFastqBatchesFromBytes: (bytes, limits) => {
+      if (!fastqMod) return Stream.fromEffect(unavailable());
+      const open = Transport.inputBytes(bytes).pipe(
+        Effect.flatMap((input) => openFastqBatches(fastqMod, input, limits))
+      );
+      return Stream.unwrap(open);
+    },
+    writeFastqBatches: (batches, path, options) =>
+      fastqWriterMod ? writeFastqBatches(fastqWriterMod, batches, path, options) : unavailable(),
+    encodeFastqBatches: (batches, options) =>
+      fastqWriterMod ? encodeFastqBatches(fastqWriterMod, batches, options) : unavailable(),
     removeGapsBatch: (sequences, offsets, gapChars) =>
       Effect.try({
         try: () =>
           wrapTransformResult(k.removeGapsBatch(toBufferView(sequences), offsets, gapChars)),
-        catch: (e) => classifyEngineError("removeGapsBatch", e),
+        catch: backendError,
       }),
     replaceAmbiguousBatch: (sequences, offsets, replacement) =>
       Effect.try({
@@ -773,7 +819,7 @@ function buildFromKernel(
           wrapTransformResult(
             k.replaceAmbiguousBatch(toBufferView(sequences), offsets, replacement)
           ),
-        catch: (e) => classifyEngineError("replaceAmbiguousBatch", e),
+        catch: backendError,
       }),
     replaceInvalidBatch: (sequences, offsets, mode, replacement) =>
       Effect.try({
@@ -781,23 +827,23 @@ function buildFromKernel(
           wrapTransformResult(
             k.replaceInvalidBatch(toBufferView(sequences), offsets, mode, replacement)
           ),
-        catch: (e) => classifyEngineError("replaceInvalidBatch", e),
+        catch: backendError,
       }),
     classifyBatch: (sequences, offsets) =>
       Effect.try({
         try: () => wrapClassifyResult(k.classifyBatch(toBufferView(sequences), offsets)),
-        catch: (e) => classifyEngineError("classifyBatch", e),
+        catch: backendError,
       }),
     checkValidBatch: (sequences, offsets, mode) =>
       Effect.try({
         try: () => k.checkValidBatch(toBufferView(sequences), offsets, mode),
-        catch: (e) => classifyEngineError("checkValidBatch", e),
+        catch: backendError,
       }),
     qualityAvgBatch: (quality, offsets, asciiOffset) =>
       Effect.try({
         try: () =>
           Float64Array.from(k.qualityAvgBatch(toBufferView(quality), offsets, asciiOffset)),
-        catch: (e) => classifyEngineError("qualityAvgBatch", e),
+        catch: backendError,
       }),
     qualityTrimBatch: (quality, offsets, asciiOffset, threshold, windowSize, trimStart, trimEnd) =>
       Effect.try({
@@ -813,7 +859,7 @@ function buildFromKernel(
               trimEnd
             )
           ),
-        catch: (e) => classifyEngineError("qualityTrimBatch", e),
+        catch: backendError,
       }),
     qualityBinBatch: (quality, offsets, boundaries, representatives) =>
       Effect.try({
@@ -826,7 +872,7 @@ function buildFromKernel(
               toBufferView(representatives)
             )
           ),
-        catch: (e) => classifyEngineError("qualityBinBatch", e),
+        catch: backendError,
       }),
     sequenceMetricsBatch: (sequences, seqOffsets, quality, qualOffsets, metricFlags, asciiOffset) =>
       Effect.try({
@@ -841,7 +887,7 @@ function buildFromKernel(
               asciiOffset
             )
           ),
-        catch: (e) => classifyEngineError("sequenceMetricsBatch", e),
+        catch: backendError,
       }),
     translateBatch: (
       sequences,
@@ -849,26 +895,29 @@ function buildFromKernel(
       translationLut,
       startMask,
       alternativeStartMask,
-      options
+      rawOptions
     ) =>
-      Effect.try({
-        try: () =>
-          wrapTransformResult(
-            k.translateBatch(
-              toBufferView(sequences),
-              offsets,
-              toBufferView(translationLut),
-              toBufferView(startMask),
-              toBufferView(alternativeStartMask),
-              options
-            )
-          ),
-        catch: (e) => classifyEngineError("translateBatch", e),
+      Effect.gen(function* () {
+        const options = yield* Transport.translateOptions(rawOptions);
+        return yield* Effect.try({
+          try: () =>
+            wrapTransformResult(
+              k.translateBatch(
+                toBufferView(sequences),
+                offsets,
+                toBufferView(translationLut),
+                toBufferView(startMask),
+                toBufferView(alternativeStartMask),
+                options
+              )
+            ),
+          catch: backendError,
+        });
       }),
     hashBatch: (sequences, offsets, caseInsensitive) =>
       Effect.try({
         try: () => k.hashBatch(toBufferView(sequences), offsets, caseInsensitive),
-        catch: (e) => classifyEngineError("hashBatch", e),
+        catch: backendError,
       }),
     mergePairedReadsBatch: (
       pairIds,
@@ -881,100 +930,79 @@ function buildFromKernel(
       r2SequenceOffsets,
       r2Quality,
       r2QualityOffsets,
-      options
+      rawOptions
     ) =>
-      Effect.try({
-        try: () =>
-          wrapPairedReadMergeResult(
-            k.mergePairedReadsBatch(
-              toBufferView(pairIds),
-              pairIdOffsets,
-              toBufferView(r1Sequences),
-              r1SequenceOffsets,
-              toBufferView(r1Quality),
-              r1QualityOffsets,
-              toBufferView(r2Sequences),
-              r2SequenceOffsets,
-              toBufferView(r2Quality),
-              r2QualityOffsets,
-              options
-            )
-          ),
-        catch: (e) => classifyEngineError("mergePairedReadsBatch", e),
+      Effect.gen(function* () {
+        const options = yield* Transport.mergeOptions(rawOptions);
+        return yield* Effect.try({
+          try: () =>
+            wrapPairedReadMergeResult(
+              k.mergePairedReadsBatch(
+                toBufferView(pairIds),
+                pairIdOffsets,
+                toBufferView(r1Sequences),
+                r1SequenceOffsets,
+                toBufferView(r1Quality),
+                r1QualityOffsets,
+                toBufferView(r2Sequences),
+                r2SequenceOffsets,
+                toBufferView(r2Quality),
+                r2QualityOffsets,
+                options
+              )
+            ),
+          catch: backendError,
+        });
       }),
     createAlignmentReaderFromPath: (path) =>
       alignment === undefined
-        ? unavailable("createAlignmentReaderFromPath")
+        ? unavailable()
         : Effect.try({
             try: () => wrapAlignmentReader(alignment.AlignmentReader.open(path)),
-            catch: (e) => classifyEngineError("createAlignmentReaderFromPath", e),
+            catch: openError,
           }),
     createAlignmentReaderFromBytes: (bytes) =>
       alignment === undefined
-        ? unavailable("createAlignmentReaderFromBytes")
+        ? unavailable()
         : Effect.try({
             try: () =>
               wrapAlignmentReader(alignment.AlignmentReader.openBytes(toBufferView(bytes))),
-            catch: (e) => classifyEngineError("createAlignmentReaderFromBytes", e),
-          }),
-    createFastqReaderFromPath: (path) =>
-      fastqMod === undefined
-        ? unavailable("createFastqReaderFromPath")
-        : Effect.try({
-            try: () => wrapFastqReader(fastqMod.FastqReader.open(path)),
-            catch: (e) => classifyEngineError("createFastqReaderFromPath", e),
-          }),
-    createFastqReaderFromBytes: (bytes) =>
-      fastqMod === undefined
-        ? unavailable("createFastqReaderFromBytes")
-        : Effect.try({
-            try: () => wrapFastqReader(fastqMod.FastqReader.openBytes(toBufferView(bytes))),
-            catch: (e) => classifyEngineError("createFastqReaderFromBytes", e),
+            catch: openError,
           }),
     createFastaReaderFromPath: (path) =>
       fastaMod === undefined
-        ? unavailable("createFastaReaderFromPath")
+        ? unavailable()
         : Effect.try({
             try: () => wrapFastaReader(fastaMod.FastaReader.open(path)),
-            catch: (e) => classifyEngineError("createFastaReaderFromPath", e),
+            catch: openError,
           }),
     createFastaReaderFromBytes: (bytes) =>
       fastaMod === undefined
-        ? unavailable("createFastaReaderFromBytes")
+        ? unavailable()
         : Effect.try({
             try: () => wrapFastaReader(fastaMod.FastaReader.openBytes(toBufferView(bytes))),
-            catch: (e) => classifyEngineError("createFastaReaderFromBytes", e),
-          }),
-    createFastqWriter: (path, compress) =>
-      fastqWriterMod === undefined
-        ? unavailable("createFastqWriter")
-        : Effect.try({
-            try: () =>
-              path !== null
-                ? wrapFastqWriter(fastqWriterMod.FastqWriter.open(path, compress))
-                : wrapFastqWriter(fastqWriterMod.FastqWriter.openBytes(compress)),
-            catch: (e) => classifyEngineError("createFastqWriter", e),
+            catch: openError,
           }),
     createFastaWriter: (path, compress, lineWidth) =>
       fastaWriterMod === undefined
-        ? unavailable("createFastaWriter")
+        ? unavailable()
         : Effect.try({
             try: () =>
               path !== null
                 ? wrapFastaWriter(fastaWriterMod.FastaWriter.open(path, compress, lineWidth))
                 : wrapFastaWriter(fastaWriterMod.FastaWriter.openBytes(compress, lineWidth)),
-            catch: (e) => classifyEngineError("createFastaWriter", e),
+            catch: openError,
           }),
     createPairedSequenceSorter: (options) =>
       pairSorterMod === undefined
-        ? unavailable("createPairedSequenceSorter")
+        ? unavailable()
         : Effect.try({
             try: () => NativePairSortSession.open(pairSorterMod, options),
-            catch: (e) => classifyEngineError("createPairedSequenceSorter", e),
+            catch: openError,
           }),
     createFastqSequenceSorter: (options: FastqSequenceSortOptions) =>
       fastqSequenceSorterMod === undefined
-        ? unavailable("createFastqSequenceSorter")
+        ? unavailable()
         : Effect.try({
             try: () => {
               return wrapFastqSequenceSorter(
@@ -992,7 +1020,7 @@ function buildFromKernel(
                 })
               );
             },
-            catch: (e) => classifyEngineError("createFastqSequenceSorter", e),
+            catch: openError,
           }),
   });
 }
@@ -1036,6 +1064,8 @@ function loadNativeBinding(): NativeBinding {
   }
 }
 
+const isNativeLoadError = Schema.is(Schema.Union([NativeAddonNotFoundError, NativeAddonLoadError]));
+
 export const nativeLayer: Layer.Layer<
   BackendService,
   NativeAddonNotFoundError | NativeAddonLoadError
@@ -1044,27 +1074,19 @@ export const nativeLayer: Layer.Layer<
   Effect.try({
     try: () => {
       const mod = loadNativeBinding();
-      const kernel = mod as NativeKernel;
-      const alignment = "AlignmentReader" in mod ? (mod as NativeAlignmentModule) : undefined;
-      const fastqMod = "FastqReader" in mod ? (mod as NativeFastqModule) : undefined;
-      const fastaMod = "FastaReader" in mod ? (mod as NativeFastaModule) : undefined;
-      const fastqWriterMod = "FastqWriter" in mod ? (mod as NativeFastqWriterModule) : undefined;
-      const fastaWriterMod = "FastaWriter" in mod ? (mod as NativeFastaWriterModule) : undefined;
-      const fastqSequenceSorterMod =
-        "FastqSequenceSorter" in mod ? (mod as NativeFastqSequenceSorterModule) : undefined;
       return buildFromKernel(
-        kernel,
-        alignment,
-        fastqMod,
-        fastaMod,
-        fastqWriterMod,
-        fastaWriterMod,
-        fastqSequenceSorterMod,
-        "PairedFastqSequenceSorter" in mod ? (mod as NativePairSorterModule) : undefined
+        mod,
+        "AlignmentReader" in mod ? mod : undefined,
+        "FastqReader" in mod ? mod : undefined,
+        "FastaReader" in mod ? mod : undefined,
+        "FastqWriter" in mod ? mod : undefined,
+        "FastaWriter" in mod ? mod : undefined,
+        "FastqSequenceSorter" in mod ? mod : undefined,
+        "PairedFastqSequenceSorter" in mod ? mod : undefined
       );
     },
     catch: (cause) =>
-      cause instanceof NativeAddonNotFoundError || cause instanceof NativeAddonLoadError
+      isNativeLoadError(cause)
         ? cause
         : new NativeAddonLoadError({ message: "Failed to initialize native backend", cause }),
   })

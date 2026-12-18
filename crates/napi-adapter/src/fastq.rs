@@ -1,8 +1,10 @@
-//! Napi wrapper for the engine's FASTQ reader.
+//! Napi wrappers for the engine's FASTQ reader and writer.
 
 use genotype_engine as engine;
 use napi::bindgen_prelude::*;
 use napi_derive::napi;
+
+use crate::interop::{closed_fastq_writer, engine_error};
 
 #[napi(object)]
 pub struct FastqBatch {
@@ -35,37 +37,52 @@ impl From<engine::fastq::FastqBatch> for FastqBatch {
 
 #[napi]
 pub struct FastqReader {
-    inner: engine::fastq::FastqReader,
-}
-
-#[allow(clippy::needless_pass_by_value)]
-fn engine_err(e: engine::EngineError) -> napi::Error {
-    napi::Error::from_reason(e.to_string())
+    inner: Option<engine::fastq::FastqReader>,
 }
 
 #[napi]
 impl FastqReader {
     #[napi(factory)]
     #[allow(clippy::needless_pass_by_value)]
-    pub fn open(path: String) -> napi::Result<Self> {
-        let inner = engine::fastq::FastqReader::open_from_path(&path).map_err(engine_err)?;
-        Ok(Self { inner })
+    pub fn open(env: Env, path: String) -> napi::Result<Self> {
+        let inner = engine::fastq::FastqReader::open_from_path(&path)
+            .map_err(|error| engine_error(env, error))?;
+        Ok(Self { inner: Some(inner) })
     }
 
     #[napi(factory)]
     #[allow(clippy::needless_pass_by_value)]
-    pub fn open_bytes(data: Buffer) -> napi::Result<Self> {
-        let inner =
-            engine::fastq::FastqReader::open_from_bytes(data.to_vec()).map_err(engine_err)?;
-        Ok(Self { inner })
+    pub fn open_bytes(env: Env, data: Buffer) -> napi::Result<Self> {
+        let inner = engine::fastq::FastqReader::open_from_bytes(data.to_vec())
+            .map_err(|error| engine_error(env, error))?;
+        Ok(Self { inner: Some(inner) })
     }
 
     #[napi]
-    pub fn read_batch(&mut self, max_records: u32) -> napi::Result<Option<FastqBatch>> {
-        self.inner
-            .read_batch(max_records)
+    pub fn read_batch(
+        &mut self,
+        env: Env,
+        max_records: f64,
+        target_bytes: f64,
+    ) -> napi::Result<Option<FastqBatch>> {
+        let reader = self.inner.as_mut().ok_or_else(|| {
+            engine_error(
+                env,
+                engine::EngineError::InvalidArgument("reader already disposed".into()),
+            )
+        })?;
+        let (max_records, target_bytes) =
+            engine::fastq::checked_batch_limits(max_records, target_bytes)
+                .map_err(|error| engine_error(env, error))?;
+        reader
+            .read_batch(max_records, target_bytes)
             .map(|opt| opt.map(Into::into))
-            .map_err(engine_err)
+            .map_err(|error| engine_error(env, error))
+    }
+
+    #[napi]
+    pub fn dispose(&mut self) {
+        drop(self.inner.take());
     }
 }
 
@@ -78,9 +95,9 @@ pub struct FastqWriter {
 impl FastqWriter {
     #[napi(factory)]
     #[allow(clippy::needless_pass_by_value)]
-    pub fn open(path: String, compress: bool) -> napi::Result<Self> {
-        let inner =
-            engine::fastq::FastqWriter::open_to_path(&path, compress).map_err(engine_err)?;
+    pub fn open(env: Env, path: String, compress: bool) -> napi::Result<Self> {
+        let inner = engine::fastq::FastqWriter::open_to_path(&path, compress)
+            .map_err(|error| engine_error(env, error))?;
         Ok(Self { inner: Some(inner) })
     }
 
@@ -95,6 +112,7 @@ impl FastqWriter {
     #[allow(clippy::too_many_arguments)]
     pub fn write_batch(
         &mut self,
+        env: Env,
         name_data: &[u8],
         name_offsets: &[u32],
         description_data: &[u8],
@@ -103,34 +121,40 @@ impl FastqWriter {
         sequence_offsets: &[u32],
         quality_data: &[u8],
         quality_offsets: &[u32],
-        count: u32,
+        count: f64,
     ) -> napi::Result<()> {
         let w = self
             .inner
             .as_mut()
-            .ok_or_else(|| napi::Error::from_reason("writer already finished"))?;
-        let batch = engine::fastq::FastqBatch {
+            .ok_or_else(closed_fastq_writer)
+            .map_err(|error| engine_error(env, error))?;
+        let count =
+            engine::fastq::checked_batch_count(count).map_err(|error| engine_error(env, error))?;
+        let batch = engine::fastq::FastqBatchRef {
             count,
-            name_data: name_data.to_vec(),
-            name_offsets: name_offsets.to_vec(),
-            description_data: description_data.to_vec(),
-            description_offsets: description_offsets.to_vec(),
-            sequence_data: sequence_data.to_vec(),
-            sequence_offsets: sequence_offsets.to_vec(),
-            quality_data: quality_data.to_vec(),
-            quality_offsets: quality_offsets.to_vec(),
+            name: (name_data, name_offsets),
+            description: (description_data, description_offsets),
+            sequence: (sequence_data, sequence_offsets),
+            quality: (quality_data, quality_offsets),
         };
-        w.write_batch(&batch).map_err(engine_err)
+        w.write_batch_ref(&batch)
+            .map_err(|error| engine_error(env, error))
     }
 
     #[napi]
-    pub fn finish(&mut self) -> napi::Result<Option<Buffer>> {
+    pub fn finish(&mut self, env: Env) -> napi::Result<Option<Buffer>> {
         let w = self
             .inner
             .take()
-            .ok_or_else(|| napi::Error::from_reason("writer already finished"))?;
+            .ok_or_else(closed_fastq_writer)
+            .map_err(|error| engine_error(env, error))?;
         w.finish()
             .map(|opt| opt.map(Into::into))
-            .map_err(engine_err)
+            .map_err(|error| engine_error(env, error))
+    }
+
+    #[napi]
+    pub fn dispose(&mut self) {
+        drop(self.inner.take());
     }
 }

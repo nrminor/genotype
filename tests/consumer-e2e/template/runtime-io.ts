@@ -4,7 +4,7 @@ import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Effect, PlatformError, Schema, Stream } from "effect";
-import { seqops } from "@genotype-ts/core";
+import { FastqParser, FastqWriter, seqops } from "@genotype-ts/core";
 import { createFastaRecord } from "@genotype-ts/core/constructors";
 import "@genotype-ts/tabular";
 import {
@@ -15,13 +15,32 @@ import {
 import { writeChunks, writeText } from "@genotype-ts/core/io/file-writer";
 import { IOLayer } from "@genotype-ts/core/io/layers";
 import { FileReaderOptionsSchema } from "@genotype-ts/core/types";
+import { BackendError, BackendIOError, BackendService } from "@genotype-ts/core/backend/common";
+import * as backend from "@genotype-ts/core/backend/service";
 
 const require = createRequire(import.meta.url);
-for (const name of ["bytes", "text", "options", "files"]) {
-  assert.throws(() => require.resolve(`@genotype-ts/core/internal/io/${name}`), {
-    code: "ERR_PACKAGE_PATH_NOT_EXPORTED",
-  });
+assert.equal(BackendError, backend.BackendError);
+assert.equal(BackendIOError, backend.BackendIOError);
+assert.equal(BackendService, backend.BackendService);
+const code = process.versions.bun ? "MODULE_NOT_FOUND" : "ERR_PACKAGE_PATH_NOT_EXPORTED";
+for (const name of [
+  "backend-errors",
+  "backend-transport",
+  "fastq-packing",
+  "fastq-reading",
+  "io/bytes",
+  "io/text",
+  "io/options",
+  "io/files",
+]) {
+  assert.throws(() => require.resolve(`@genotype-ts/core/internal/${name}`), { code });
 }
+
+const text = "@a\nA\n+\n!\n@empty\n\n+\n\n@b\nC\n+\nI\n";
+const parser = new FastqParser({ qualityEncoding: "phred33" });
+const output = await new FastqWriter().toBytes(parser.parseString(text));
+assert.equal(new TextDecoder().decode(output), text);
+console.log("Installed FASTQ transport round trip and error identity passed");
 
 const dir = await mkdtemp(join(tmpdir(), "genotype-io-consumer-"));
 try {

@@ -25,7 +25,7 @@ use napi::{
 };
 use napi_derive::napi;
 
-use crate::fastq::FastqBatch;
+use crate::{fastq::FastqBatch, interop::engine_error};
 
 const OUTPUT_RECORDS: u32 = 8192;
 
@@ -258,7 +258,7 @@ impl SortPlan {
 }
 
 impl FastqSequenceSorterConfig {
-    fn into_plan(self) -> napi::Result<SortPlan> {
+    fn into_plan(self) -> Result<SortPlan, EngineError> {
         let FastqSequenceSorterConfig {
             order,
             memory_budget,
@@ -275,7 +275,7 @@ impl FastqSequenceSorterConfig {
             "asc" => false,
             "desc" => true,
             _ => {
-                return Err(Error::from_reason(format!(
+                return Err(EngineError::InvalidArgument(format!(
                     "unknown sequence sort order: {order}"
                 )))
             }
@@ -288,8 +288,8 @@ impl FastqSequenceSorterConfig {
         if fasta
             && (quality_encoding.is_some() || codec.as_ref().is_some_and(|c| c.quality.is_some()))
         {
-            return Err(Error::from_reason(
-                "[validation] FASTA sorting does not accept a quality encoding or codec",
+            return Err(EngineError::InvalidArgument(
+                "FASTA sorting does not accept a quality encoding or codec".into(),
             ));
         }
         if memory
@@ -298,21 +298,15 @@ impl FastqSequenceSorterConfig {
                 || codec.is_some()
                 || spill_compression.is_some())
         {
-            return Err(Error::from_reason(
-                "[validation] memory sorting does not accept external spill settings",
+            return Err(EngineError::InvalidArgument(
+                "memory sorting does not accept external spill settings".into(),
             ));
         }
         let encoding = quality_encoding.as_deref().unwrap_or("phred33");
-        let by = SortBy::parse(by.as_deref().unwrap_or("sequence"), encoding)
-            .map_err(|error| engine_error_to_napi(&error))?;
-        by.validate_format(format)
-            .map_err(|error| engine_error_to_napi(&error))?;
+        let by = SortBy::parse(by.as_deref().unwrap_or("sequence"), encoding)?;
+        by.validate_format(format)?;
 
-        let dedup = dedup
-            .as_deref()
-            .map(DedupBy::parse)
-            .transpose()
-            .map_err(|error| engine_error_to_napi(&error))?;
+        let dedup = dedup.as_deref().map(DedupBy::parse).transpose()?;
 
         if memory {
             return Ok(SortPlan::Memory {
@@ -330,8 +324,7 @@ impl FastqSequenceSorterConfig {
                 codec.name.as_deref().unwrap_or("raw"),
                 by,
                 encoding,
-            )
-            .map_err(|error| engine_error_to_napi(&error))?
+            )?
         } else {
             RunCodecs::default()
         };
@@ -341,8 +334,7 @@ impl FastqSequenceSorterConfig {
                 descending,
                 by,
                 codecs,
-                spill: SpillOptions::parse(memory_budget, temp_dir, spill_compression)
-                    .map_err(|error| engine_error_to_napi(&error))?,
+                spill: SpillOptions::parse(memory_budget, temp_dir, spill_compression)?,
             },
             dedup,
         })
@@ -353,7 +345,9 @@ impl FastqSequenceSorterConfig {
 impl FastqSequenceSorter {
     #[napi(factory)]
     pub fn create(env: Env, config: FastqSequenceSorterConfig) -> napi::Result<Self> {
-        let plan = config.into_plan()?;
+        let plan = config
+            .into_plan()
+            .map_err(|error| engine_error(env, error))?;
         let worker = SortWorker::spawn(env, plan)?;
         Ok(Self { worker })
     }

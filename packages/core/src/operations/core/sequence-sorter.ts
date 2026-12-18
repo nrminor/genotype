@@ -35,9 +35,17 @@ const NATIVE_SORT_OUTPUT_RECORDS = 8192;
 export type SortBy = NonNullable<FastqSequenceSortOptions["by"]>;
 export type SortOrder = "asc" | "desc";
 
-export interface SortOptions {
-  /** Defaults to raw sequence bytes, then raw quality bytes. */
-  by?: SortBy;
+/** Sorting by ID requires names to survive the merge of external runs. */
+export type SortOptions = CommonSortOptions &
+  (
+    | {
+        /** Defaults to raw sequence bytes, then raw quality bytes. */
+        by?: Exclude<SortBy, "id">;
+      }
+    | { by: "id"; codec?: { name?: "raw" | "split" } }
+  );
+
+interface CommonSortOptions {
   /** Defaults to ascending. Ties do not promise input order. */
   order?: SortOrder;
   /** External-sort run directory. The default is the system temporary directory. */
@@ -311,6 +319,9 @@ export class SequenceSorter {
 }
 
 function validateCodecs(by: SortBy, codec: SortOptions["codec"], encoding: QualityEncoding): void {
+  if (by === "id" && codec?.name === "omitted") {
+    throw new ValidationError("ID sorting requires a raw or split name codec");
+  }
   const sequence = codec?.sequence ?? "raw";
   const quality = codec?.quality ?? "raw";
   if (by === "sequence" && (sequence !== "raw" || quality !== "raw")) {

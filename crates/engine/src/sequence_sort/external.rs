@@ -66,6 +66,9 @@ impl RunCodecs {
             _ => return Err(invalid(format!("unsupported name codec: {name}"))),
         };
         match by {
+            SortBy::Raw(RawSortBy::Id) if names.is_omitted() => {
+                return Err(invalid("ID sorting requires a raw or split name codec"));
+            }
             SortBy::Raw(RawSortBy::Sequence)
                 if !matches!(sequence, SequenceEncoding::Raw) || binned_quality =>
             {

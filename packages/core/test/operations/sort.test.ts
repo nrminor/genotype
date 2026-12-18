@@ -604,6 +604,34 @@ describe("SortProcessor", () => {
   });
 
   describe("ID-based sorting", () => {
+    const missingNames = "ID sorting requires a raw or split name codec";
+
+    test("rejects omitted names before reading input", async () => {
+      const input = toAsyncIterable(testSequences);
+      const iterate = vi.spyOn(input, Symbol.asyncIterator);
+      // @ts-expect-error ID sorting needs names when merging runs.
+      const sorted = seqops(input).sort({ by: "id", codec: { name: "omitted" } });
+      await expect(sorted.collect()).rejects.toThrow(missingNames);
+      expect(iterate).not.toHaveBeenCalled();
+    });
+
+    test("the native sorter rejects omitted names at creation", async () => {
+      const sorter = backend.createFastqSequenceSorter({
+        by: "id",
+        order: "asc",
+        codec: { name: "omitted" },
+      });
+      await expect(sorter.then((handle) => handle.close())).rejects.toThrow(missingNames);
+    });
+
+    test.each(["raw", "split"] as const)("merges by ID with %s names", async (name) => {
+      const input = toAsyncIterable([createFastq("z", "A", "!"), createFastq("aa", "T", "I")]);
+      const rows = await seqops(input)
+        .sort({ by: "id", memoryBudget: 1, codec: { name, quality: "binned" } })
+        .collect();
+      expect(rows.map((row) => row.id)).toEqual(["aa", "z"]);
+    });
+
     test("sorts by ID alphabetically", async () => {
       const options: SortOptions = {
         by: "id",

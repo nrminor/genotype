@@ -5,8 +5,11 @@
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { existsSync, mkdirSync, readFileSync, rmSync } from "fs";
 import { join } from "path";
+import { Cause, Effect, Exit, Fiber, Latch, Stream } from "effect";
 import { readToStringPromise } from "@genotype-ts/core/io/file-reader";
-import { writeBytes, writeString } from "@genotype-ts/core/io/file-writer";
+import { writeBytes, writeChunks, writeString, writeText } from "@genotype-ts/core/io/file-writer";
+import { IOLayer } from "@genotype-ts/core/io/layers";
+import { batchUtf8 } from "../../src/internal/io/text";
 
 // Test fixtures directory
 const FIXTURES_DIR = join(process.cwd(), "test", "io", "fixtures", "write-test");
@@ -27,7 +30,132 @@ afterEach(() => {
   rmSync(FIXTURES_DIR, { recursive: true, force: true });
 });
 
+const writeRows = (path: string, rows: AsyncIterable<string>) =>
+  Effect.runPromise(writeText(path, rows).pipe(Effect.provide(IOLayer)));
+
+describe("Streaming text", () => {
+  test("batches independent strings without splitting scalars or recycling emitted storage", async () => {
+    const strings = ["", "a".repeat(65_535) + "🙂", "é尾🙂".repeat(50_000), "\ud800", "\udc00", ""];
+    async function* rows() {
+      yield* strings;
+    }
+    const chunks: Uint8Array[] = [];
+    for await (const chunk of batchUtf8(rows(), new AbortController().signal)) {
+      expect(chunk.byteLength).toBeGreaterThan(0);
+      expect(chunk.byteLength).toBeLessThanOrEqual(65_536);
+      chunks.push(chunk);
+    }
+
+    const decoder = new TextDecoder("utf8", { fatal: true });
+    const decoded = chunks.map((chunk) => decoder.decode(chunk)).join("");
+    expect(decoded).toBe(strings.map((s) => Buffer.from(s).toString()).join(""));
+    expect(chunks.length).toBeGreaterThan(1);
+  });
+
+  test("interrupt waits for the pending next and iterator return, without a pull or flush afterward", async () => {
+    const started = Latch.makeUnsafe();
+    const resume = Latch.makeUnsafe();
+    const releasing = Latch.makeUnsafe();
+    const release = Latch.makeUnsafe();
+    const events: string[] = [];
+    async function* rows() {
+      try {
+        yield "partial";
+        started.openUnsafe();
+        await Effect.runPromise(resume.await);
+        yield "small";
+        events.push("extra pull");
+        yield "x".repeat(65_536);
+      } finally {
+        events.push("return");
+        releasing.openUnsafe();
+        await Effect.runPromise(release.await);
+        events.push("released");
+      }
+    }
+
+    const writer = Effect.runFork(
+      writeText(TEST_FILES.plain, rows()).pipe(Effect.provide(IOLayer))
+    );
+    try {
+      await Effect.runPromise(started.await);
+      writer.interruptUnsafe();
+      await Effect.runPromise(Effect.yieldNow);
+      expect(writer.pollUnsafe()).toBeUndefined();
+      resume.openUnsafe();
+      await Effect.runPromise(releasing.await);
+      expect(writer.pollUnsafe()).toBeUndefined();
+    } finally {
+      resume.openUnsafe();
+      release.openUnsafe();
+      await Effect.runPromise(Fiber.interrupt(writer));
+    }
+    const exit = await Effect.runPromise(Fiber.await(writer));
+    expect(Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause)).toBe(true);
+    expect(events).toEqual(["return", "released"]);
+    expect(readFileSync(TEST_FILES.plain)).toHaveLength(0);
+  });
+
+  test("wraps a non-Error formatter rejection without losing the original value", async () => {
+    const reason = { row: 17 };
+    async function* rows() {
+      yield "partial";
+      await Promise.reject(reason);
+    }
+    const exit = await Effect.runPromiseExit(
+      writeText(TEST_FILES.plain, rows()).pipe(Effect.provide(IOLayer))
+    );
+    if (Exit.isSuccess(exit)) throw new Error("Expected formatter failure");
+    const [failure] = exit.cause.reasons;
+    if (!failure || !Cause.isFailReason(failure) || !Cause.isUnknownError(failure.error)) {
+      throw new Error(Cause.pretty(exit.cause));
+    }
+    expect(failure.error.cause).toBe(reason);
+    expect(readFileSync(TEST_FILES.plain)).toHaveLength(0);
+  });
+
+  test("leaves acknowledged batches, not a pending tail, on formatter failure", async () => {
+    const failure = new Error("formatter failed");
+    const prefix = "a".repeat(65_536);
+    async function* rows() {
+      yield prefix;
+      yield "pending";
+      throw failure;
+    }
+
+    await writeString(TEST_FILES.plain, "old".repeat(40_000));
+    await expect(writeRows(TEST_FILES.plain, rows())).rejects.toBe(failure);
+    expect(readFileSync(TEST_FILES.plain, "utf8")).toBe(prefix);
+  });
+});
+
 describe("Compression on Write", () => {
+  test.each(["gz", "zst"])(
+    "no emitted chunks truncate .%s without writing a frame",
+    async (ext) => {
+      const path = join(FIXTURES_DIR, `empty.${ext}`);
+      await writeString(path, "previous");
+      await Effect.runPromise(writeChunks(path, Stream.empty).pipe(Effect.provide(IOLayer)));
+      expect(readFileSync(path)).toHaveLength(0);
+      async function* empty() {
+        yield "";
+      }
+      await writeRows(path, empty());
+      expect(readFileSync(path)).toHaveLength(0);
+    }
+  );
+
+  test("whole empty gzip fails before overwrite; empty Zstd is a valid frame", async () => {
+    const gzip = TEST_FILES.compressed;
+    const zstd = join(FIXTURES_DIR, "empty.zst");
+    await writeString(gzip, "previous");
+    await expect(writeString(gzip, "")).rejects.toThrow(/empty/);
+    expect(await readToStringPromise(gzip)).toBe("previous");
+    await writeBytes(zstd, new Uint8Array());
+    expect(readFileSync(zstd).byteLength).toBeGreaterThan(0);
+    expect(await readToStringPromise(zstd)).toBe("");
+  });
+
   describe("writeString", () => {
     test("auto-compresses .gz files", async () => {
       const content = "ATCGATCG\nGCTAGCTA\n";

@@ -36,7 +36,8 @@ import {
   existsPromise,
   getSizePromise,
 } from "@genotype-ts/core/io/file-reader";
-import { openForWriting } from "@genotype-ts/core/io/file-writer";
+import { writeString, writeText } from "@genotype-ts/core/io/file-writer";
+import { IOLayer } from "@genotype-ts/core/io/layers";
 import { readLines } from "@genotype-ts/core/io/stream-utils";
 import { packSequences, type PackedBatch } from "@genotype-ts/core/backend/batch";
 import {
@@ -307,6 +308,8 @@ export interface Fx2TabOptions<
  */
 export type Tab2FxOptions = typeof Tab2FxOptionsSchema.infer;
 
+const isFileError = Schema.is(Schema.instanceOf(FileError));
+
 /**
  * TabularOps - Chainable operations on tabular sequence data
  *
@@ -338,17 +341,18 @@ export class TabularOps<Columns extends readonly (ColumnId | string)[]> {
     writer: DSVWriter | CSVWriter | TSVWriter,
     formatName: "TSV" | "CSV" | "DSV"
   ): Promise<void> {
+    const source = this.source;
+    async function* lines() {
+      for await (const row of source) {
+        yield `${writer.formatRow([...row.__values])}\n`;
+      }
+    }
+
     try {
-      await openForWriting(path, async (handle) => {
-        for await (const row of this.source) {
-          // Convert readonly array to mutable for formatRow
-          const formattedRow = writer.formatRow([...row.__values]);
-          await handle.writeString(`${formattedRow}\n`);
-        }
-      });
+      await Effect.runPromise(writeText(path, lines()).pipe(Effect.provide(IOLayer)));
     } catch (error) {
       throw new FileError(
-        `Failed to write ${formatName} to ${path}: ${error instanceof Error ? error.message : String(error)}`,
+        `Failed to write ${formatName} to ${path}: ${Predicate.isError(error) ? error.message : String(error)}`,
         path,
         "write",
         error
@@ -477,15 +481,13 @@ export class TabularOps<Columns extends readonly (ColumnId | string)[]> {
         output = result;
       }
 
-      await openForWriting(path, async (handle) => {
-        await handle.writeString(output);
-      });
+      await writeString(path, output);
     } catch (error) {
-      if (error instanceof FileError) {
+      if (isFileError(error)) {
         throw error;
       }
       throw new FileError(
-        `Failed to write JSON to ${path}: ${error instanceof Error ? error.message : String(error)}`,
+        `Failed to write JSON to ${path}: ${Predicate.isError(error) ? error.message : String(error)}`,
         path,
         "write",
         error
@@ -514,20 +516,22 @@ export class TabularOps<Columns extends readonly (ColumnId | string)[]> {
    * @performance O(n) time, O(1) memory - streams one row at a time
    */
   async writeJSONL(path: string): Promise<void> {
+    const source = this.source;
+    async function* lines() {
+      for await (const row of source) {
+        yield JSON.stringify(row) ?? "";
+        yield "\n";
+      }
+    }
+
     try {
-      await openForWriting(path, async (handle) => {
-        for await (const row of this.source) {
-          const line = JSON.stringify(row);
-          await handle.writeString(line);
-          await handle.writeString("\n");
-        }
-      });
+      await Effect.runPromise(writeText(path, lines()).pipe(Effect.provide(IOLayer)));
     } catch (error) {
-      if (error instanceof FileError) {
+      if (isFileError(error)) {
         throw error;
       }
       throw new FileError(
-        `Failed to write JSONL to ${path}: ${error instanceof Error ? error.message : String(error)}`,
+        `Failed to write JSONL to ${path}: ${Predicate.isError(error) ? error.message : String(error)}`,
         path,
         "write",
         error

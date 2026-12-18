@@ -64,6 +64,8 @@
 !/packages/core/src/*.ts
 !/packages/core/src/internal/
 !/packages/core/src/internal/*.ts
+!/packages/core/src/internal/io/
+!/packages/core/src/internal/io/*.ts
 !/packages/core/src/formats/
 !/packages/core/src/formats/*.ts
 !/packages/core/src/formats/bam/

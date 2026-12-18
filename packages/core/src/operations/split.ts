@@ -7,12 +7,23 @@
  */
 
 import { type } from "arktype";
-import { Effect, FileSystem } from "effect";
+import {
+  Effect,
+  FileSystem,
+  flow,
+  Match,
+  Option,
+  Predicate,
+  Result,
+  Schema,
+  String as Str,
+} from "effect";
 import { SplitError, ValidationError } from "@genotype-ts/core/errors";
-import { FastaWriter, FastqWriter } from "@genotype-ts/core/formats";
-import { appendString, openForWriting } from "@genotype-ts/core/io/file-writer";
-import { PlatformLayer } from "@genotype-ts/core/io/layers";
-import type { AbstractSequence, FastaSequence, FastqSequence } from "@genotype-ts/core/types";
+import { FastaWriter } from "@genotype-ts/core/formats";
+import { appendString, writeText } from "@genotype-ts/core/io/file-writer";
+import { IOLayer, PlatformLayer } from "@genotype-ts/core/io/layers";
+import type { AbstractSequence, FastaSequence } from "@genotype-ts/core/types";
+import { formatFastqText, scoredRecord } from "../internal/fastq-record";
 import type { SplitOptions } from "./types";
 
 /**
@@ -58,19 +69,20 @@ const SplitOptionsSchema = type({
 
   // Validate regex syntax for by-id mode
   if (options.mode === "by-id") {
-    if (!options.idRegex) {
+    const { idRegex } = options;
+    if (!idRegex) {
       return ctx.reject({
         expected: "idRegex is required for by-id mode",
         path: ["idRegex"],
       });
     }
-    try {
-      new RegExp(options.idRegex);
-    } catch (error) {
-      const errorMessage = error instanceof Error ? error.message : "Invalid regex";
+    const pattern = Result.try(() => new RegExp(idRegex));
+    if (Result.isFailure(pattern)) {
+      const error = pattern.failure;
+      const detail = Predicate.isError(error) ? error.message : "Invalid regex";
       return ctx.reject({
         expected: "valid regex pattern",
-        actual: `${options.idRegex} (${errorMessage})`,
+        actual: `${idRegex} (${detail})`,
         path: ["idRegex"],
       });
     }
@@ -114,6 +126,35 @@ const SplitOptionsSchema = type({
   return true;
 });
 
+const isValidationFailure = Schema.is(Schema.instanceOf(type.errors));
+const nonBlankDescription = flow(Str.trim, Str.isNonEmpty);
+
+function splitFormatter(keepDescription = Str.isNonEmpty) {
+  const fasta = new FastaWriter();
+  let preferFastq: boolean | undefined;
+
+  return (seq: AbstractSequence) => {
+    const scored = scoredRecord(seq);
+    const hasQuality = Option.isSome(scored);
+    preferFastq ??= hasQuality;
+    if (preferFastq && hasQuality) return formatFastqText(scored.value);
+
+    const { id, sequence, length, description } = seq;
+    const include = Predicate.isNotUndefined(description) && keepDescription(description);
+    const record: FastaSequence = include
+      ? { format: "fasta", id, sequence, length, description }
+      : { format: "fasta", id, sequence, length };
+    return fasta.formatSequence(record);
+  };
+}
+
+async function* splitLines(
+  records: readonly AbstractSequence[],
+  format: (seq: AbstractSequence) => string
+) {
+  for (const seq of records) yield format(seq);
+}
+
 /**
  * Split sequences into files by size
  */
@@ -127,7 +168,7 @@ export class SplitProcessor {
   ): AsyncIterable<SplitResult> {
     // Direct ArkType validation
     const validationResult = SplitOptionsSchema(options);
-    if (validationResult instanceof type.errors) {
+    if (isValidationFailure(validationResult)) {
       throw new ValidationError(`Invalid split options: ${validationResult.summary}`);
     }
 
@@ -138,23 +179,14 @@ export class SplitProcessor {
       ).pipe(Effect.provide(PlatformLayer))
     );
 
-    switch (options.mode) {
-      case "by-size":
-        yield* this.processBySize(source, options);
-        break;
-      case "by-parts":
-        yield* this.processByParts(source, options);
-        break;
-      case "by-length":
-        yield* this.processByLength(source, options);
-        break;
-      case "by-id":
-        yield* this.processById(source, options);
-        break;
-      case "by-region":
-        yield* this.processByRegion(source, options);
-        break;
-    }
+    yield* Match.value(options.mode).pipe(
+      Match.when("by-size", () => this.processBySize(source, options)),
+      Match.when("by-parts", () => this.processByParts(source, options)),
+      Match.when("by-length", () => this.processByLength(source, options)),
+      Match.when("by-id", () => this.processById(source, options)),
+      Match.when("by-region", () => this.processByRegion(source, options)),
+      Match.exhaustive
+    );
   }
 
   /**
@@ -189,50 +221,23 @@ export class SplitProcessor {
     const outputDir = options.outputDir ?? "./split";
     const prefix = options.filePrefix ?? "part";
     const extension = options.fileExtension ?? ".fasta";
+    const format = splitFormatter();
 
     let currentPart = 1;
     let currentBatch: AbstractSequence[] = [];
-    let isFirstSequence = true;
-    let outputFormat: "fasta" | "fastq" = "fasta";
-
-    const writeFile = async (
-      filePath: string,
-      sequences: AbstractSequence[],
-      format: "fasta" | "fastq"
-    ) => {
-      await openForWriting(filePath, async (handle) => {
-        for (const seq of sequences) {
-          if (format === "fastq" && "quality" in seq) {
-            const writer = new FastqWriter();
-            await handle.writeString(writer.formatSequence(seq as FastqSequence));
-          } else {
-            const writer = new FastaWriter();
-            const fastaSeq: FastaSequence = {
-              format: "fasta",
-              id: seq.id,
-              sequence: seq.sequence,
-              length: seq.length,
-              ...(seq.description && { description: seq.description }),
-            };
-            await handle.writeString(writer.formatSequence(fastaSeq));
-          }
-        }
-      });
+    const writeFile = (filePath: string, sequences: AbstractSequence[]) => {
+      const lines = splitLines(sequences, format);
+      const write = writeText(filePath, lines).pipe(Effect.provide(IOLayer));
+      return Effect.runPromise(write);
     };
 
     for await (const sequence of source) {
-      // Detect format from first sequence for writing
-      if (isFirstSequence) {
-        outputFormat = "quality" in sequence ? "fastq" : "fasta";
-        isFirstSequence = false;
-      }
-
       currentBatch.push(sequence);
 
       // Write batch when full
       if (currentBatch.length >= sequencesPerFile) {
         const filePath = `${outputDir}/${prefix}_${currentPart}${extension}`;
-        await writeFile(filePath, currentBatch, outputFormat);
+        await writeFile(filePath, currentBatch);
 
         // Yield results for this batch
         for (const [index, seq] of currentBatch.entries()) {
@@ -252,7 +257,7 @@ export class SplitProcessor {
     // Write final batch if any remain
     if (currentBatch.length > 0) {
       const filePath = `${outputDir}/${prefix}_${currentPart}${extension}`;
-      await writeFile(filePath, currentBatch, outputFormat);
+      await writeFile(filePath, currentBatch);
 
       for (const [index, seq] of currentBatch.entries()) {
         yield {
@@ -272,6 +277,7 @@ export class SplitProcessor {
     const numParts = options.numParts ?? 2;
     const outputDir = options.outputDir ?? "./split";
     const prefix = options.filePrefix ?? "part";
+    const format = splitFormatter(nonBlankDescription);
 
     // Collection is legitimate here - need total count for round-robin distribution
     const sequences: AbstractSequence[] = [];
@@ -282,8 +288,6 @@ export class SplitProcessor {
     if (sequences.length === 0) return;
 
     const sequencesPerPart = Math.ceil(sequences.length / numParts);
-    const [first] = sequences;
-    const outputFormat = first && "quality" in first ? "fastq" : "fasta";
     const extension = options.fileExtension ?? ".fasta";
 
     // Distribute sequences across parts using round-robin
@@ -297,25 +301,7 @@ export class SplitProcessor {
       const countInPart = (i % sequencesPerPart) + 1;
       const filePath = `${outputDir}/${prefix}_${partId}${extension}`;
 
-      // Write in appropriate format
-      if (outputFormat === "fastq" && "quality" in sequence) {
-        const fastqWriter = new FastqWriter();
-        await appendString(filePath, fastqWriter.formatSequence(sequence as FastqSequence));
-      } else {
-        const fastaWriter = new FastaWriter();
-        const fastaSeq: FastaSequence = {
-          format: "fasta",
-          id: sequence.id,
-          sequence: sequence.sequence,
-          length: sequence.length,
-          ...(sequence.description !== undefined &&
-            sequence.description !== null &&
-            sequence.description.trim() !== "" && {
-              description: sequence.description,
-            }),
-        };
-        await appendString(filePath, fastaWriter.formatSequence(fastaSeq));
-      }
+      await appendString(filePath, format(sequence));
 
       yield {
         ...sequence,
@@ -337,20 +323,15 @@ export class SplitProcessor {
     const outputDir = options.outputDir ?? "./split";
     const prefix = options.filePrefix ?? "part";
     const extension = options.fileExtension ?? ".fasta";
+    const format = splitFormatter();
 
     let currentBases = 0;
     let currentPart = 1;
     let currentCount = 0;
     let currentFilePath = "";
-    let isFirstSequence = true;
-    let outputFormat: "fasta" | "fastq" = "fasta";
 
     for await (const sequence of source) {
-      // Detect format from first sequence for writing
-      if (isFirstSequence) {
-        outputFormat = "quality" in sequence ? "fastq" : "fasta";
-        isFirstSequence = false;
-      }
+      const text = format(sequence);
 
       // Create new file when base limit would be exceeded
       if (!currentFilePath || currentBases + sequence.length > basesPerFile) {
@@ -360,21 +341,7 @@ export class SplitProcessor {
         currentPart++;
       }
 
-      // Write sequence in detected format regardless of file extension
-      if (outputFormat === "fastq" && "quality" in sequence) {
-        const writer = new FastqWriter();
-        await appendString(currentFilePath, writer.formatSequence(sequence as FastqSequence));
-      } else {
-        const writer = new FastaWriter();
-        const fastaSeq: FastaSequence = {
-          format: "fasta",
-          id: sequence.id,
-          sequence: sequence.sequence,
-          length: sequence.length,
-          ...(sequence.description && { description: sequence.description }),
-        };
-        await appendString(currentFilePath, writer.formatSequence(fastaSeq));
-      }
+      await appendString(currentFilePath, text);
 
       currentBases += sequence.length;
       currentCount++;
@@ -399,17 +366,12 @@ export class SplitProcessor {
     const outputDir = options.outputDir ?? "./split";
     const prefix = options.filePrefix ?? "group";
     const extension = options.fileExtension ?? ".fasta";
+    const format = splitFormatter();
 
     const counts = new Map<string, number>();
-    let isFirstSequence = true;
-    let outputFormat: "fasta" | "fastq" = "fasta";
 
     for await (const sequence of source) {
-      // Detect format from first sequence
-      if (isFirstSequence) {
-        outputFormat = "quality" in sequence ? "fastq" : "fasta";
-        isFirstSequence = false;
-      }
+      const text = format(sequence);
 
       const match = sequence.id.match(regex);
       const groupId = match?.[1] ?? match?.[0] ?? "ungrouped";
@@ -423,25 +385,7 @@ export class SplitProcessor {
 
       const filePath = `${outputDir}/${prefix}_${groupId}${extension}`;
 
-      // Write sequence in appropriate format
-      if (outputFormat === "fastq" && "quality" in sequence) {
-        const fastqWriter = new FastqWriter();
-        await appendString(filePath, fastqWriter.formatSequence(sequence as FastqSequence));
-      } else {
-        const fastaWriter = new FastaWriter();
-        const fastaSeq: FastaSequence = {
-          format: "fasta",
-          id: sequence.id,
-          sequence: sequence.sequence,
-          length: sequence.length,
-          ...(sequence.description !== undefined &&
-            sequence.description !== null &&
-            sequence.description !== "" && {
-              description: sequence.description,
-            }),
-        };
-        await appendString(filePath, fastaWriter.formatSequence(fastaSeq));
-      }
+      await appendString(filePath, text);
 
       yield {
         ...sequence,

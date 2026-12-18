@@ -6,6 +6,7 @@
  */
 
 import { describe, expect, test } from "vitest";
+import { gzipSync as nativeGzipSync } from "node:zlib";
 import { gzipSync } from "fflate";
 import { GzipDecompressor } from "@genotype-ts/core/compression/gzip";
 import { CompressionError } from "@genotype-ts/core/errors";
@@ -15,6 +16,59 @@ const _MOCK_FASTA_DATA = new TextEncoder().encode(">sequence1\nACGTACGT\n>sequen
 
 describe("GzipDecompressor", () => {
   describe("decompress", () => {
+    test("decodes every member in order and accepts the exact cumulative output limit", async () => {
+      const members = Buffer.concat([nativeGzipSync("AAAA"), nativeGzipSync("B")]);
+      const storage = Buffer.concat([Buffer.of(0), members, Buffer.of(0)]);
+      const input = storage.subarray(1, -1);
+
+      const decoded = await GzipDecompressor.decompress(input, { maxOutputSize: 5 });
+      expect(Buffer.from(decoded)).toEqual(Buffer.from("AAAAB"));
+      await expect(GzipDecompressor.decompress(input, { maxOutputSize: 4 })).rejects.toThrow(
+        /Decompressed size 5 exceeds maximum 4/
+      );
+    });
+
+    test.each([
+      { payloads: [""], expected: "" },
+      { payloads: ["A"], expected: "A" },
+      { payloads: ["", "A"], expected: "A" },
+      { payloads: ["A", ""], expected: "A" },
+      { payloads: ["A", "", "B"], expected: "AB" },
+    ])("decodes members with payloads $payloads", async ({ payloads, expected }) => {
+      const input = Buffer.concat(payloads.map((payload) => nativeGzipSync(payload)));
+      const decoded = await GzipDecompressor.decompress(input, {
+        maxOutputSize: expected.length,
+      });
+      expect(Buffer.from(decoded)).toEqual(Buffer.from(expected));
+    });
+
+    test("decodes ten thousand independent members", async () => {
+      const member = nativeGzipSync("A");
+      const input = Buffer.concat(Array.from({ length: 10_000 }, () => member));
+
+      const decoded = await GzipDecompressor.decompress(input);
+      expect(Buffer.from(decoded).equals(Buffer.alloc(10_000, "A"))).toBe(true);
+    });
+
+    test("rejects every truncated prefix of a valid member", async () => {
+      const member = nativeGzipSync("test data".repeat(200));
+
+      for (let end = 0; end < member.length; end++) {
+        await expect(
+          GzipDecompressor.decompress(member.subarray(0, end)),
+          `gzip prefix length ${end}`
+        ).rejects.toThrow(CompressionError);
+      }
+    });
+
+    test("rejects a wrong ISIZE in the first member even when the last member is valid", async () => {
+      const first = nativeGzipSync("AAAA");
+      first.writeUInt32LE(3, first.length - 4);
+      const input = Buffer.concat([first, nativeGzipSync("B")]);
+
+      await expect(GzipDecompressor.decompress(input)).rejects.toThrow(/invalid gzip data/);
+    });
+
     test("should reject invalid magic bytes", async () => {
       const invalidData = new Uint8Array([0x50, 0x4b, 0x03, 0x04]); // ZIP magic
 
@@ -55,11 +109,14 @@ describe("GzipDecompressor", () => {
       );
     });
 
-    test("should validate options", async () => {
-      const validGzipData = new Uint8Array([0x1f, 0x8b, 0x08]);
-      const invalidOptions = { bufferSize: -1 };
+    test("rejects a BGZF member", async () => {
+      const gzip = nativeGzipSync("A");
+      gzip[3] = 0x04; // FEXTRA
+      const extra = Buffer.of(6, 0, 0x42, 0x43, 2, 0, 0, 0); // XLEN and BC subfield
+      extra.writeUInt16LE(gzip.length + extra.length - 1, 6);
+      const bgzf = Buffer.concat([gzip.subarray(0, 10), extra, gzip.subarray(10)]);
 
-      await expect(GzipDecompressor.decompress(validGzipData, invalidOptions)).rejects.toThrow();
+      await expect(GzipDecompressor.decompress(bgzf)).rejects.toThrow(/Use BGZFDecompressor/);
     });
   });
 
@@ -92,6 +149,21 @@ describe("GzipDecompressor", () => {
   });
 
   describe("wrapStream", () => {
+    test.each([1, 17, 65_536])("decodes concatenated members in %i-byte chunks", async (size) => {
+      const data = Buffer.concat([nativeGzipSync("AAAA"), nativeGzipSync("B")]);
+      const input = new ReadableStream<Uint8Array>({
+        start(controller) {
+          for (let offset = 0; offset < data.length; offset += size) {
+            controller.enqueue(data.subarray(offset, offset + size));
+          }
+          controller.close();
+        },
+      });
+
+      const decoded = GzipDecompressor.wrapStream(input, { maxOutputSize: 5 });
+      expect(Buffer.from(await new Response(decoded).arrayBuffer())).toEqual(Buffer.from("AAAAB"));
+    });
+
     test("should wrap readable stream", () => {
       const inputStream = new ReadableStream({
         start(controller) {

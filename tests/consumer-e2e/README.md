@@ -6,6 +6,8 @@ The fixtures construct FASTQ records through the public API and rely on inferred
 
 Runtime fixtures consume tabular output, round-trip FASTQ data and quality through Parquet, and exercise the ordinary transformation API when Node selects WASM. The WASM witness complements bases while preserving quality order; it does not qualify reverse or reverse-complement behavior. The Parquet fixture uses the typed `fromParquet` export and separately checks its runtime `SeqOps.fromParquet` alias; it does not claim that alias has a static TypeScript declaration. These examples complement, rather than replace, the package-level test suites.
 
+The file I/O fixtures check that typed writes preserve upstream errors, services and caller scope. The runtime check writes UTF-8 text and reads gzip and Zstd across a split character. It also checks that raw transport stays private and that reader options reject top-level `bufferSize`, even when explicitly `undefined`. Set `decompressionOptions.bufferSize` for a codec override.
+
 To include the packed browser check on the same tarballs, install Chromium with
 `mise exec -- pnpm exec playwright install chromium` and then run
 `mise run check-consumer -- --browser`. The browser check uses a production Vite

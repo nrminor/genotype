@@ -8,11 +8,25 @@
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from "fs";
 import { join } from "path";
-import { createFastaRecord } from "@genotype-ts/core/constructors";
+import { Schema } from "effect";
+import { createFastaRecord, createFastqRecord } from "@genotype-ts/core/constructors";
 import { ValidationError } from "@genotype-ts/core/errors";
 import { seqops } from "@genotype-ts/core/operations";
 import { SplitProcessor } from "@genotype-ts/core/operations/split";
-import type { AbstractSequence } from "@genotype-ts/core/types";
+import type { SplitOptions } from "@genotype-ts/core/operations/types";
+import type { AbstractSequence, FastqSequence } from "@genotype-ts/core/types";
+import { formatFastqText, scoredRecord } from "../../src/internal/fastq-record";
+
+// Compile only: a complete pair is required at the shared formatter.
+export function formatterContract(record: AbstractSequence, seq: FastqSequence) {
+  // @ts-expect-error Quality alone is not a scored record.
+  formatFastqText({ ...record, quality: seq.quality });
+  // @ts-expect-error An encoding alone is not a scored record.
+  formatFastqText({ ...record, qualityEncoding: seq.qualityEncoding });
+  // @ts-expect-error The caller must resolve the Option before formatting.
+  formatFastqText(scoredRecord(record));
+  return formatFastqText(seq);
+}
 
 describe("SplitProcessor", () => {
   let processor: SplitProcessor;
@@ -779,6 +793,20 @@ describe("SplitProcessor", () => {
 
 describe("SeqOps split integration", () => {
   let tempDir: string;
+  const scored = createFastqRecord({
+    id: "scored",
+    sequence: "AC",
+    quality: "!I",
+    qualityEncoding: "phred33",
+    description: "score description",
+  });
+  const plain = createFastaRecord({ id: "plain", sequence: "AC" });
+  const modes: SplitOptions[] = [
+    { mode: "by-size", sequencesPerFile: 1 },
+    { mode: "by-length", basesPerFile: 2 },
+    { mode: "by-id", idRegex: "(.*)" },
+    { mode: "by-parts", numParts: 3 },
+  ];
 
   beforeEach(() => {
     tempDir = `/tmp/seqops-split-test-${Date.now()}-${Math.random().toString(36).substr(2, 9)}`;
@@ -797,7 +825,7 @@ describe("SeqOps split integration", () => {
     return createFastaRecord({ id, sequence });
   }
 
-  async function* createSource(sequences: AbstractSequence[]): AsyncIterable<AbstractSequence> {
+  async function* createSource<T>(sequences: T[]): AsyncIterable<T> {
     for (const seq of sequences) {
       yield seq;
     }
@@ -810,6 +838,68 @@ describe("SeqOps split integration", () => {
     }
     return results;
   }
+
+  test.each([
+    { name: "quality only", input: { ...plain, quality: scored.quality } },
+    { name: "encoding only", input: { ...plain, qualityEncoding: "phred33" } },
+    { name: "undefined quality", input: { ...plain, quality: undefined } },
+    { name: "undefined encoding", input: { ...plain, qualityEncoding: undefined } },
+    {
+      name: "both fields undefined",
+      input: { ...plain, quality: undefined, qualityEncoding: undefined },
+    },
+    { name: "unknown encoding", input: { ...scored, qualityEncoding: "unknown" } },
+    { name: "plain string quality", input: { ...scored, quality: "II" } },
+    { name: "unscored FASTQ", input: { ...plain, format: "fastq" } },
+    { name: "unscored SAM", input: { ...plain, format: "sam" } },
+    { name: "unscored BAM", input: { ...plain, format: "bam" } },
+    { name: "non-string description", input: { ...plain, description: 2 } },
+    { name: "plain string sequence", input: { ...scored, sequence: "AC" } },
+  ])("rejects $name in writeFastq and all quality-aware split modes", async ({ input }) => {
+    const file = join(tempDir, "bad.fastq");
+    // @ts-expect-error The ordinary writer must also reject malformed JavaScript inputs.
+    const write = seqops(createSource([input])).writeFastq(file, " ");
+    await expect(write).rejects.toBeInstanceOf(Schema.SchemaError);
+    expect(readFileSync(file, "utf-8")).toBe("");
+
+    for (const mode of modes) {
+      // @ts-expect-error The ordinary split must reject malformed input even after a FASTA record.
+      const split = seqops(createSource([plain, input])).split({
+        ...mode,
+        outputDir: tempDir,
+        filePrefix: mode.mode,
+      });
+      await expect(split).rejects.toBeInstanceOf(Schema.SchemaError);
+    }
+  });
+
+  test.each(modes)("$mode keeps the first record's format across files", async (options) => {
+    const empty = createFastqRecord({
+      id: "empty",
+      sequence: "",
+      quality: "",
+      qualityEncoding: "phred33",
+    });
+    const whitespace = { ...plain, description: " " };
+    const fasta = options.mode === "by-parts" ? ">plain\nAC\n" : ">plain  \nAC\n";
+    const result = await seqops(createSource([scored, whitespace, empty])).split({
+      ...options,
+      outputDir: tempDir,
+      filePrefix: "fastq-first",
+    });
+    expect(result.filesCreated.map((file) => readFileSync(file, "utf-8")).join("")).toBe(
+      `@scored score description\nAC\n+\n!I\n${fasta}@empty\n\n+\n\n`
+    );
+
+    const fastaFirst = await seqops(createSource([plain, scored])).split({
+      ...options,
+      outputDir: tempDir,
+      filePrefix: "fasta-first",
+    });
+    expect(fastaFirst.filesCreated.map((file) => readFileSync(file, "utf-8")).join("")).toBe(
+      ">plain\nAC\n>scored score description\nAC\n"
+    );
+  });
 
   test("integrates with SeqOps fluent API", async () => {
     const sequences = [

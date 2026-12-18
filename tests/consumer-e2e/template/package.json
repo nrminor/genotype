@@ -4,12 +4,13 @@
   "type": "module",
   "scripts": {
     "typecheck": "tsc --noEmit -p tsconfig.json",
+    "runtime:io": "node runtime-io.ts",
     "runtime:tabular": "node runtime-tabular.ts",
     "runtime:parquet": "node runtime-parquet.ts",
     "runtime:engine-native": "node runtime-engine-native.ts",
     "runtime:missing-native": "node runtime-missing-native.ts",
     "runtime:engine-wasm": "node runtime-engine-wasm.ts",
-    "check": "pnpm run typecheck && pnpm run runtime:tabular && pnpm run runtime:parquet"
+    "check": "pnpm run typecheck && pnpm run runtime:io && pnpm run runtime:tabular && pnpm run runtime:parquet"
   },
   "dependencies": {
     "effect": "4.1.7"

@@ -7,10 +7,13 @@
 
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { existsSync, mkdirSync, readFileSync, rmSync } from "fs";
+import { gunzipSync } from "node:zlib";
 import "../../core/test/matchers";
 import { createFastaRecord } from "@genotype-ts/core/constructors";
+import { FileError } from "@genotype-ts/core/errors";
 import { seqops } from "@genotype-ts/core/operations";
 import "@genotype-ts/tabular";
+import { type Fx2TabOptions, TabularOps } from "@genotype-ts/tabular/fx2tab";
 
 const tempDir = "/tmp/genotype-seqops-ext-test";
 
@@ -82,5 +85,88 @@ describe("SeqOps tabular extension methods", () => {
     expect(existsSync(path)).toBe(true);
     const content = readFileSync(path, "utf8");
     expect(content).toContain("seq1");
+  });
+
+  test("writes both delimited entrypoints with matching quoting and final LF", async () => {
+    const path = `${tempDir}/quoted.gz`;
+    const sequences = [
+      createFastaRecord({ id: "row", sequence: "AC", description: 'one,"two"|three\tfour' }),
+    ];
+    const ops = () => seqops(toAsync(sequences));
+    const options = { columns: ["id", "description"], header: false } satisfies Fx2TabOptions;
+    const expected = (delimiter: string) => `row${delimiter}"one,""two""|three\tfour"\n`;
+
+    await ops().writeTSV(path, options);
+    expect(gunzipSync(readFileSync(path)).toString()).toBe(expected("\t"));
+    await ops().toTabular(options).writeTSV(path);
+    expect(gunzipSync(readFileSync(path)).toString()).toBe(expected("\t"));
+
+    await ops().writeCSV(path, options);
+    expect(gunzipSync(readFileSync(path)).toString()).toBe(expected(","));
+    await ops().toTabular(options).writeCSV(path);
+    expect(gunzipSync(readFileSync(path)).toString()).toBe(expected(","));
+
+    await ops().writeDSV(path, "|", options);
+    expect(gunzipSync(readFileSync(path)).toString()).toBe(expected("|"));
+    await ops().toTabular(options).writeDSV(path, "|");
+    expect(gunzipSync(readFileSync(path)).toString()).toBe(expected("|"));
+  });
+
+  test("writes JSON arrays and JSON lines without a header row", async () => {
+    const path = `${tempDir}/rows.json.gz`;
+    const options = { columns: ["id", "sequence"] } satisfies Fx2TabOptions;
+    const rows = testSequences().map(({ id, sequence }) => {
+      const text = sequence.toString();
+      return {
+        __raw: `${id}\t${text}`,
+        __values: [id, text],
+        __columns: options.columns,
+        __delimiter: "\t",
+        id,
+        sequence: text,
+      };
+    });
+
+    await seqops(toAsync(testSequences())).writeJSON(path, options);
+    expect(gunzipSync(readFileSync(path)).toString()).toBe(JSON.stringify(rows));
+
+    await seqops(toAsync(testSequences())).writeJSONL(path, options);
+    expect(gunzipSync(readFileSync(path)).toString()).toBe(
+      rows.map((row) => `${JSON.stringify(row)}\n`).join("")
+    );
+  });
+
+  test("JSONL preserves a producer's FileError and wraps other failures once", async () => {
+    const path = `${tempDir}/failed.jsonl`;
+    async function* rows(failure: Error): AsyncGenerator<never> {
+      throw failure;
+    }
+
+    const upstream = new FileError("source failed", "input", "read");
+    await expect(new TabularOps(rows(upstream)).writeJSONL(path)).rejects.toBe(upstream);
+
+    const cause = new Error("bad row");
+    const write = new TabularOps(rows(cause)).writeJSONL(path);
+    await expect(write).rejects.toBeInstanceOf(FileError);
+    await expect(write).rejects.toMatchObject({
+      filePath: path,
+      operation: "write",
+      systemError: cause,
+    });
+  });
+
+  test("a formatter failure is translated without flushing an unfinished batch", async () => {
+    const path = `${tempDir}/failed.tsv`;
+    const failure = new Error("failed after first row");
+    async function* rows() {
+      const records = [createFastaRecord({ id: "row", sequence: "AC" })];
+      yield* seqops(toAsync(records)).toTabular({ header: false });
+      throw failure;
+    }
+
+    const write = new TabularOps(rows()).writeTSV(path);
+    await expect(write).rejects.toBeInstanceOf(FileError);
+    await expect(write).rejects.toThrow(`Failed to write TSV to ${path}: ${failure.message}`);
+    expect(readFileSync(path)).toHaveLength(0);
   });
 });

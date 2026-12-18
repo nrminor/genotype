@@ -2,6 +2,7 @@
  * Tests for cross-platform file reading infrastructure
  */
 
+import { Schema } from "effect";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { mkdirSync, rmSync, writeFileSync } from "fs";
 import { join } from "path";
@@ -14,7 +15,28 @@ import {
   readToStringPromise,
 } from "@genotype-ts/core/io/file-reader";
 import { detectRuntime } from "@genotype-ts/core/io/runtime";
+import { FileReaderOptionsSchema, type FileReaderOptions } from "@genotype-ts/core/types";
 import { processBuffer, readLines } from "@genotype-ts/core/io/stream-utils";
+import { fileContents, ReadMode, selectMode } from "../../src/internal/io/files";
+import type { ReaderSettings } from "../../src/internal/io/options";
+
+// Compile only: the reader must resolve all settings before selecting a mode.
+export function readerContract(input: FileReaderOptions, resolved: ReaderSettings) {
+  // @ts-expect-error Optional input cannot select a mode.
+  selectMode("x.gz", input);
+  // @ts-expect-error Settings are not an executable read mode.
+  fileContents("x", resolved);
+  // @ts-expect-error Raw has no codec.
+  ReadMode.cases.Raw.make({ format: "gzip" });
+  // @ts-expect-error A decompressor needs its overrides.
+  ReadMode.cases.Decompress.make({ format: "gzip" });
+  // @ts-expect-error "none" is not a codec.
+  ReadMode.cases.Decompress.make({ format: "none", options: {} });
+  // @ts-expect-error Both modes must be handled.
+  ReadMode.match(selectMode("x", resolved), { Raw: () => "raw" });
+  // @ts-expect-error Raw chunk sizing is not a setting.
+  return resolved.bufferSize;
+}
 
 // Test fixtures directory - use absolute path for reliability
 const FIXTURES_DIR = join(process.cwd(), "test", "io", "fixtures");
@@ -114,6 +136,21 @@ describe("FileReader", () => {
   });
 
   describe("Stream Creation", () => {
+    test("raw mode wins over codecs, and explicit codecs retain their nested overrides", () => {
+      const decode = Schema.decodeUnknownSync(FileReaderOptionsSchema);
+      const options = { bufferSize: 8192 };
+      const settings = { compressionFormat: "zstd", decompressionOptions: options };
+      expect(selectMode("x.gz", decode({ ...settings, autoDecompress: false }))).toEqual(
+        ReadMode.cases.Raw.make({})
+      );
+      expect(selectMode("x.gz", decode(settings))).toEqual(
+        ReadMode.cases.Decompress.make({ format: "zstd", options })
+      );
+      expect(selectMode("x.gz", decode({}))).toEqual(
+        ReadMode.cases.Decompress.make({ format: "gzip", options: {} })
+      );
+    });
+
     test("should create readable stream for valid files", async () => {
       const stream = await createStreamPromise(TEST_FILES.small);
       expect(stream).toBeInstanceOf(ReadableStream);
@@ -122,6 +159,7 @@ describe("FileReader", () => {
       const { value, done } = await reader.read();
       expect(done).toBe(false);
       expect(value).toBeInstanceOf(Uint8Array);
+      await reader.cancel();
       reader.releaseLock();
     });
 
@@ -133,37 +171,49 @@ describe("FileReader", () => {
       reader.releaseLock();
     });
 
-    test("should respect buffer size options", async () => {
-      const stream = await createStreamPromise(TEST_FILES.medium, {
-        bufferSize: 2048, // Use realistic buffer size for genomic files
+    test("resolves a complete settings value without overwriting zero or false", () => {
+      const decode = Schema.decodeUnknownSync(FileReaderOptionsSchema);
+      expect(decode({})).toEqual({
+        encoding: "utf8",
+        timeout: 30_000,
+        maxFileSize: 104_857_600,
+        concurrent: false,
+        autoDecompress: true,
+        compressionFormat: "none",
+        decompressionOptions: {},
       });
+      expect(decode({ timeout: 0, maxFileSize: 0, autoDecompress: false })).toMatchObject({
+        timeout: 0,
+        maxFileSize: 0,
+        autoDecompress: false,
+      });
+    });
 
-      expect(stream).toBeInstanceOf(ReadableStream);
+    test("rejects a retired read size even via a wider input, but allows nested sizing", async () => {
+      for (const bufferSize of [undefined, 0, 2048]) {
+        const retired = { autoDecompress: true, bufferSize };
+        await expect(createStreamPromise(TEST_FILES.small, retired)).rejects.toThrow("bufferSize");
+        await expect(readToStringPromise(TEST_FILES.small, retired)).rejects.toThrow("bufferSize");
+      }
+
+      const invalid = { decompressionOptions: { bufferSize: 10 } };
+      await expect(createStreamPromise(TEST_FILES.large, invalid)).rejects.toThrow(FileIOError);
+      const stream = await createStreamPromise(TEST_FILES.large, {
+        decompressionOptions: { bufferSize: 2048 },
+      });
+      const reader = stream.getReader();
+      try {
+        expect((await reader.read()).value).toHaveLength(65_536);
+        expect((await reader.read()).value).toHaveLength(34_464);
+        expect((await reader.read()).done).toBe(true);
+      } finally {
+        await reader.cancel();
+        reader.releaseLock();
+      }
     });
 
     test("should throw for non-existing files", async () => {
       await expect(createStreamPromise(TEST_FILES.nonexistent)).rejects.toThrow(FileIOError);
-    });
-
-    test("should handle large files efficiently", async () => {
-      const stream = await createStreamPromise(TEST_FILES.large, {
-        bufferSize: 1024,
-      });
-
-      let totalBytes = 0;
-      const reader = stream.getReader();
-
-      try {
-        while (true) {
-          const { done, value } = await reader.read();
-          if (done) break;
-          totalBytes += value!.length;
-        }
-      } finally {
-        reader.releaseLock();
-      }
-
-      expect(totalBytes).toBe(100000);
     });
   });
 
@@ -340,6 +390,7 @@ describe("Integration Tests", () => {
     const content = await readToStringPromise(TEST_FILES.small);
 
     expect(stream).toBeInstanceOf(ReadableStream);
+    await stream.cancel();
     expect(content).toBe("Hello, World!");
     expect(["node", "deno", "bun"]).toContain(runtime);
   });

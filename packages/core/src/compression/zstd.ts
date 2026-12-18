@@ -10,9 +10,9 @@
  */
 
 import { Zstd } from "@hpcc-js/wasm-zstd";
+import { Result, Schema } from "effect";
 import { CompressionError } from "@genotype-ts/core/errors";
-import type { DecompressorOptions } from "@genotype-ts/core/types";
-import { DecompressorOptionsSchema } from "@genotype-ts/core/types";
+import { DecompressorOptionsSchema, type DecompressorOptions } from "@genotype-ts/core/types";
 
 /**
  * Zstd magic number for format validation (0xFD2FB528 little-endian)
@@ -79,36 +79,18 @@ function validateZstdMagic(data: Uint8Array): void {
   }
 }
 
-/**
- * Merged options with all required fields filled in
- */
-interface MergedOptions {
-  readonly bufferSize: number;
-  readonly maxOutputSize: number;
-  readonly validateIntegrity: boolean;
-}
+const decodeOverrides = Schema.decodeUnknownResult(DecompressorOptionsSchema);
 
 /**
  * Merge user options with defaults
  */
-function mergeOptions(options: DecompressorOptions = {}): MergedOptions {
-  const merged: MergedOptions = {
-    bufferSize: options.bufferSize ?? DEFAULT_OPTIONS.bufferSize,
-    maxOutputSize: options.maxOutputSize ?? DEFAULT_OPTIONS.maxOutputSize,
-    validateIntegrity: options.validateIntegrity ?? DEFAULT_OPTIONS.validateIntegrity,
-  };
-
-  // Validate with ArkType schema
-  const validation = DecompressorOptionsSchema(options);
-  if (validation instanceof Error) {
-    throw new CompressionError(
-      `Invalid decompressor options: ${validation.message}`,
-      "zstd",
-      "validate"
-    );
+function mergeOptions(options: DecompressorOptions = {}) {
+  const result = decodeOverrides(options);
+  if (Result.isFailure(result)) {
+    const message = `Invalid decompressor options: ${result.failure.message}`;
+    throw new CompressionError(message, "zstd", "validate");
   }
-
-  return merged;
+  return { ...DEFAULT_OPTIONS, ...result.success };
 }
 
 /**

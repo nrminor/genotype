@@ -154,10 +154,10 @@
   "dependencies": {
     "@effect/platform-bun": "4.1.7",
     "@effect/platform-node": "4.1.7",
-    "@hpcc-js/wasm-zstd": "^1.12.1",
+    "@hpcc-js/wasm-zstd": "^1.19.1",
     "arktype": "^2.2.0",
     "effect": "4.1.7",
-    "fflate": "^0.8.2"
+    "fflate": "^0.8.4"
   },
   "devDependencies": {
     "@napi-rs/cli": "^3.5.1",

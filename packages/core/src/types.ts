@@ -10,7 +10,6 @@ import { type } from "arktype";
 import {
   ChromosomeNamingError,
   GenomicCoordinateError,
-  ResourceLimitError,
   SecurityPathError,
   SequenceError,
   ValidationError,
@@ -19,6 +18,12 @@ import { GenotypeString } from "./genotype-string";
 import type { QualityEncodingSchema } from "./internal/fastq-record";
 export { FastqSequenceSchema, QualitySchema } from "./internal/fastq-record";
 export type { FastqSequence } from "./internal/fastq-record";
+export {
+  DecompressorOptionsSchema,
+  FileReaderOptionsSchema,
+  type DecompressorOptions,
+  type FileReaderOptions,
+} from "./internal/io/options";
 
 /**
  * ArkType validators that accept both plain strings and GenotypeString.
@@ -457,18 +462,6 @@ export interface CompressionDetection {
 }
 
 /**
- * Decompressor configuration options
- */
-export interface DecompressorOptions {
-  /** Decompression buffer size (default: runtime-optimized) */
-  readonly bufferSize?: number;
-  /** Safety limit for decompressed output size */
-  readonly maxOutputSize?: number;
-  /** Whether to validate decompressed data integrity */
-  readonly validateIntegrity?: boolean;
-}
-
-/**
  * Alignment record from a BAM or SAM file.
  *
  * Extends AbstractSequence so that alignment records flow through the
@@ -788,29 +781,6 @@ export type FilePath = string & {
 };
 
 /**
- * File reading configuration options with sensible defaults
- * Provides control over streaming behavior and safety limits
- */
-export interface FileReaderOptions {
-  /** Buffer size for streaming reads (default: runtime-optimized) */
-  readonly bufferSize?: number;
-  /** Text encoding for file content (default: 'utf8') */
-  readonly encoding?: "utf8" | "binary" | "ascii";
-  /** Maximum file size to prevent memory exhaustion (default: 100MB) */
-  readonly maxFileSize?: number;
-  /** Read timeout in milliseconds (default: 30000) */
-  readonly timeout?: number;
-  /** Allow concurrent reads from same file (default: false) */
-  readonly concurrent?: boolean;
-  /** Whether to automatically detect and decompress compressed files (default: true) */
-  readonly autoDecompress?: boolean;
-  /** Override compression format detection (default: auto-detect) */
-  readonly compressionFormat?: CompressionFormat;
-  /** Options for decompression when auto-decompression is enabled */
-  readonly decompressionOptions?: DecompressorOptions;
-}
-
-/**
  * File writing configuration options
  *
  * Provides control over compression behavior for file writing operations.
@@ -958,72 +928,6 @@ export const FilePathSchema = type("string>0").pipe((path: string) => {
 });
 
 /**
- * File reader options validation schema
- * Ensures all options are within safe and reasonable bounds
- */
-export const FileReaderOptionsSchema = type({
-  "bufferSize?": "number>=1024", // Minimum 1KB buffer
-  "encoding?": '"utf8"|"binary"|"ascii"',
-  "maxFileSize?": "number>=0",
-  "timeout?": "number>=0",
-  "concurrent?": "boolean",
-  "autoDecompress?": "boolean",
-  "compressionFormat?": '"gzip"|"zstd"|"none"',
-  "decompressionOptions?": "unknown", // DecompressorOptions
-}).pipe((options) => {
-  // Validate buffer size bounds
-  if (
-    options.bufferSize !== null &&
-    options.bufferSize !== undefined &&
-    options.bufferSize !== 0 &&
-    options.bufferSize > 1_048_576
-  ) {
-    throw ResourceLimitError.forBufferSize(options.bufferSize, 1_048_576, "File reader");
-  }
-
-  // Validate timeout bounds
-  if (
-    options.timeout !== null &&
-    options.timeout !== undefined &&
-    options.timeout !== 0 &&
-    options.timeout > 300_000
-  ) {
-    throw ResourceLimitError.forTimeout(options.timeout, 300_000, "File reader");
-  }
-
-  // Validate file size bounds
-  if (
-    options.maxFileSize !== null &&
-    options.maxFileSize !== undefined &&
-    options.maxFileSize !== 0 &&
-    options.maxFileSize > 10_737_418_240
-  ) {
-    throw new ResourceLimitError(
-      `File size limit too large: ${Math.round(options.maxFileSize / 1_073_741_824)}GB (maximum 10GB)`,
-      "file-size",
-      options.maxFileSize,
-      10_737_418_240,
-      "bytes",
-      `File size limit: ${options.maxFileSize} bytes, Max allowed: 10,737,418,240 bytes`
-    );
-  }
-
-  // Validate decompression options if provided
-  if (options.decompressionOptions !== null && options.decompressionOptions !== undefined) {
-    try {
-      DecompressorOptionsSchema(options.decompressionOptions);
-    } catch (error) {
-      // Invalid decompression options detected - continuing with defaults
-      console.warn(
-        `Invalid decompression options: ${error instanceof Error ? error.message : String(error)}. Using defaults.`
-      );
-    }
-  }
-
-  return options;
-});
-
-/**
  * Write options validation schema
  *
  * Validates compression options for file writing operations.
@@ -1154,44 +1058,6 @@ export const CompressionDetectionSchema = type({
   }
 
   return detection;
-});
-
-/**
- * Decompressor options validation schema
- */
-export const DecompressorOptionsSchema = type({
-  "bufferSize?": "number>=1024", // Minimum 1KB buffer
-  "maxOutputSize?": "number>=0",
-  "validateIntegrity?": "boolean",
-}).pipe((options) => {
-  // Validate buffer size bounds
-  if (
-    options.bufferSize !== null &&
-    options.bufferSize !== undefined &&
-    options.bufferSize !== 0 &&
-    options.bufferSize > 10_485_760
-  ) {
-    throw ResourceLimitError.forBufferSize(options.bufferSize, 10_485_760, "Decompression");
-  }
-
-  // Validate max output size bounds
-  if (
-    options.maxOutputSize !== null &&
-    options.maxOutputSize !== undefined &&
-    options.maxOutputSize !== 0 &&
-    options.maxOutputSize > 107_374_182_400
-  ) {
-    throw new ResourceLimitError(
-      `Maximum output size too large: ${Math.round(options.maxOutputSize / 1_073_741_824)}GB (maximum 100GB)`,
-      "memory",
-      options.maxOutputSize,
-      107_374_182_400,
-      "bytes",
-      `Max output size: ${options.maxOutputSize} bytes, Max allowed: 107,374,182,400 bytes`
-    );
-  }
-
-  return options;
 });
 
 export type {

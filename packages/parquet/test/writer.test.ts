@@ -6,14 +6,16 @@
  */
 
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
-import { existsSync, mkdirSync, readFileSync, rmSync } from "fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "fs";
 import { Effect } from "effect";
 import { createFastaRecord } from "@genotype-ts/core/constructors";
+import { FileIOError } from "@genotype-ts/core/io/file-reader";
 import { fx2tab, TabularOps } from "@genotype-ts/tabular/fx2tab";
 import "@genotype-ts/tabular";
 import "@genotype-ts/parquet";
 import { initParquetWasm } from "@genotype-ts/parquet/wasm-init";
-import { writeParquet } from "@genotype-ts/parquet/writer";
+import { ParquetWriteError } from "@genotype-ts/parquet/errors";
+import { type ParquetWriteOptions, writeParquet } from "@genotype-ts/parquet/writer";
 import { tableFromIPC } from "apache-arrow";
 
 const tempDir = "/tmp/genotype-parquet-test";
@@ -129,15 +131,59 @@ describe("writeParquet", () => {
     expect(bytes[0]).toBe(0x50); // PAR1 magic
   });
 
-  test("supports compression option", async () => {
-    const path = `${tempDir}/compressed.parquet`;
+  const codecs: NonNullable<ParquetWriteOptions["compression"]>[] = [
+    "uncompressed",
+    "snappy",
+    "gzip",
+    "zstd",
+    "lz4",
+    "brotli",
+  ];
+
+  test.each(codecs)("round-trips with %s compression", async (compression) => {
+    const path = `${tempDir}/${compression}.parquet`;
     const rows = fx2tab(toAsync(testSequences()), {
       columns: ["id", "sequence"] as const,
       header: false,
     });
 
-    await writeParquet(rows, path, { compression: "snappy" });
+    await writeParquet(rows, path, { compression });
 
-    expect(existsSync(path)).toBe(true);
+    const parquetWasm = Effect.runSync(initParquetWasm);
+    const wasmTable = parquetWasm.readParquet(new Uint8Array(readFileSync(path)));
+    const table = tableFromIPC(wasmTable.intoIPCStream());
+    expect(table.numRows).toBe(3);
+    expect(table.getChild("id")?.get(0)).toBe("seq1");
+    expect(table.getChild("sequence")?.get(2)).toBe("TTTTAAAA");
+  });
+
+  test("does not open the destination when row collection fails", async () => {
+    const path = `${tempDir}/existing.parquet`;
+    writeFileSync(path, "keep me");
+    const failure = new Error("row collection failed");
+    async function* failingSequences() {
+      yield* testSequences();
+      throw failure;
+    }
+
+    await expect(writeParquet(fx2tab(failingSequences()), path)).rejects.toBeInstanceOf(
+      ParquetWriteError
+    );
+    expect(readFileSync(path, "utf8")).toBe("keep me");
+  });
+
+  test("does not create the destination for a pre-aborted signal", async () => {
+    const path = `${tempDir}/aborted.parquet`;
+    const rows = fx2tab(toAsync(testSequences()), { header: false });
+
+    await expect(writeParquet(rows, path, { signal: AbortSignal.abort() })).rejects.toThrow();
+    expect(existsSync(path)).toBe(false);
+  });
+
+  test("translates destination failures to FileIOError", async () => {
+    const path = `${tempDir}/missing/output.parquet`;
+    const rows = fx2tab(toAsync(testSequences()), { header: false });
+
+    await expect(writeParquet(rows, path)).rejects.toBeInstanceOf(FileIOError);
   });
 });

@@ -44,13 +44,19 @@ export interface SortOptions {
   tempDir?: string;
   /** Modeled active spill window in bytes, not a process memory cap. Defaults to 1 GiB. */
   memoryBudget?: number;
-  /** Compression for temporary runs. Defaults to Zstandard on native. */
+  /** Lossless compression for temporary runs. Defaults to Zstandard on native. */
   spillCompression?: SpillCompression;
   /** Defaults to external on native and to memory on WASM. */
   mode?: "memory" | "external";
-  /** External run encodings; unspecified fields use their original bytes. Quality is FASTQ-only. */
+  /**
+   * Field encodings for external runs. Unspecified fields stay raw. Quality is FASTQ-only.
+   * Two-bit encoding and quality binning can reorder records with the same packed
+   * prefix. Changing the memory budget can then change which records survive
+   * adjacent deduplication. For byte-exact sequence ordering, use `by: "sequence"`
+   * with raw fields.
+   */
   codec?: NonNullable<FastqSequenceSortOptions["codec"]>;
-  /** Keep the first matching record in each adjacent group of sorted output. */
+  /** Keep the first record in each adjacent group matching on the decoded fields. */
   dedup?: "none" | "id" | "sequence" | "sequence-quality";
   /** Operation-wide FASTQ encoding. Defaults to Phred+33. */
   qualityEncoding?: QualityEncoding;

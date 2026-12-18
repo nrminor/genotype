@@ -31,8 +31,8 @@ await seqops(readsForDedup)
   .sort({ mode: "external", memoryBudget: 64 * 1024 * 1024, dedup: "sequence" })
   .writeFastq("examples/output/deduplicated.fastq");
 
-// A packed Illumina key uses a different ordering from raw bytes. These spill
-// codecs preserve the sequence and name; quality stays raw by default.
+// Use packed Illumina order for clustering. The two-bit-exact codec uppercases
+// a, c, g, and t. Use the raw sort above when case matters.
 const readsForPacking = parser.parseFile(readsPath);
 await seqops(readsForPacking)
   .sort({

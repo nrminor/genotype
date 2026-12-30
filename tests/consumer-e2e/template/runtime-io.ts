@@ -28,6 +28,12 @@ for (const name of [
   "backend-transport",
   "fastq-packing",
   "fastq-reading",
+  "read-fastq",
+  "write-fastq",
+  "ordinary",
+  "transform",
+  "enumerate",
+  "alignment-record",
   "io/bytes",
   "io/text",
   "io/options",
@@ -63,7 +69,7 @@ try {
     }),
     isPlatformError
   );
-  await assert.rejects(ops().writeFastq(path, " "), Schema.SchemaError);
+  await assert.rejects(ops().writeFastq(path, { defaultQuality: " " }), Schema.SchemaError);
 
   const decode = Schema.decodeUnknownSync(FileReaderOptionsSchema);
   const pieces = ["a".repeat(65_535), "🙂", "é".repeat(35_000)];

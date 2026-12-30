@@ -18,7 +18,7 @@ import { Effect } from "effect";
 import { type ColumnId, type Fx2TabOptions, fx2tab, TabularOps } from "./fx2tab";
 
 declare module "@genotype-ts/core/seqops" {
-  interface SeqOps<T extends AbstractSequence> {
+  interface SeqOps<T, N> {
     toTabular<
       Columns extends readonly (ColumnId | string)[] = readonly ["id", "sequence", "length"],
     >(
@@ -38,7 +38,7 @@ declare module "@genotype-ts/core/seqops" {
 }
 
 declare module "@genotype-ts/core/operations" {
-  interface SeqOps<T extends AbstractSequence> {
+  interface SeqOps<T, N> {
     toTabular<
       Columns extends readonly (ColumnId | string)[] = readonly ["id", "sequence", "length"],
     >(

@@ -6,7 +6,7 @@
  * FastaSequence and FastqSequence objects. Format detection is
  * automatic (BGZF magic bytes for BAM, text otherwise for SAM).
  *
- * Each yielded record preserves the read name, decoded sequence, quality string,
+ * Each yielded record preserves the read name, stored sequence, optional quality string,
  * flag, reference name, 1-based position, mapping quality, and CIGAR string.
  * AlignmentRecord also conforms to AbstractSequence, so mapped reads can flow
  * through the same SeqOps pipelines as FASTA and FASTQ records when that makes
@@ -120,7 +120,7 @@ export class AlignmentParser extends AbstractParser<AlignmentRecord> {
   }
 
   async *parseString(data: string): AsyncIterable<AlignmentRecord> {
-    const bytes = new Uint8Array(Buffer.from(data, "utf8"));
+    const bytes = new TextEncoder().encode(data);
     yield* await backendRuntime.runPromise(
       Stream.toAsyncIterableEffect(alignmentRecords(acquireReaderFromBytes(bytes)))
     );
@@ -154,7 +154,8 @@ export class AlignmentParser extends AbstractParser<AlignmentRecord> {
 }
 
 function* unpackBatch(batch: AlignmentBatch, startIndex: number): Iterable<AlignmentRecord> {
-  const format = batch.format as "sam" | "bam";
+  const { format } = batch;
+  if (format !== "sam" && format !== "bam") throw new BamError(`Invalid format: ${format}`);
   const { qnameData, sequenceData, qualityData, cigarData, rnameData } = batch;
 
   for (let i = 0; i < batch.count; i++) {
@@ -171,19 +172,27 @@ function* unpackBatch(batch: AlignmentBatch, startIndex: number): Iterable<Align
 
     const sequence = GenotypeString.fromBytes(sequenceData.subarray(seqStart, seqEnd));
 
-    yield {
+    const fields = {
       id: utf8_decoder.decode(qnameData.subarray(qnameStart, qnameEnd)),
       sequence,
       length: seqEnd - seqStart,
       lineNumber: startIndex + i,
       format,
-      quality: GenotypeString.fromBytes(qualityData.subarray(qualStart, qualEnd)),
-      qualityEncoding: "phred33" as const,
       flag: batch.flags[i]!,
       referenceSequence: utf8_decoder.decode(rnameData.subarray(rnameStart, rnameEnd)),
       position: batch.positions[i]!,
       mappingQuality: batch.mappingQualities[i]!,
       cigar: utf8_decoder.decode(cigarData.subarray(cigarStart, cigarEnd)),
-    };
+    } as const;
+    if (qualEnd === qualStart) {
+      yield fields;
+    } else {
+      if (qualEnd - qualStart !== sequence.length) throw new BamError("QUAL must match SEQ");
+      yield {
+        ...fields,
+        quality: GenotypeString.fromBytes(qualityData.subarray(qualStart, qualEnd)),
+        qualityEncoding: "phred33",
+      };
+    }
   }
 }

@@ -1,22 +1,7 @@
-/**
- * SeqOps - Unix pipeline-style sequence operations for TypeScript
- *
- * This module provides the main SeqOps class that enables method chaining
- * for sequence processing operations, mimicking the intuitive flow of
- * Unix command pipelines while maintaining type safety.
- *
- * Version 2.0 introduces semantic methods that replace the monolithic seq() method
- * with focused, single-purpose operations for better discoverability and clarity.
- *
- */
-
-import { Effect, Option, Predicate, Schema, SchemaIssue } from "effect";
-import { GenotypeString } from "@genotype-ts/core/genotype-string";
+import { Effect, Predicate, Schema, Stream, Result, type Types, type Cause } from "effect";
 import { FastaWriter } from "@genotype-ts/core/formats";
 import { JSONLParser, type JSONParseOptions, JSONParser } from "@genotype-ts/core/formats/json";
-import { writeText } from "@genotype-ts/core/io/file-writer";
 import { IOLayer } from "@genotype-ts/core/io/layers";
-import { formatFastqText, QualitySchema, scoredRecord } from "../internal/fastq-record";
 import type {
   AbstractSequence,
   AlignmentRecord,
@@ -27,7 +12,6 @@ import type {
   QualityScoreBearing,
   ValidGenomicRegion,
 } from "@genotype-ts/core/types";
-// Import processors
 import { AmpliconProcessor } from "./amplicon";
 import { CleanProcessor } from "./clean";
 import { ConcatProcessor } from "./concat";
@@ -61,11 +45,13 @@ import { SortProcessor } from "./sort";
 import { SplitProcessor, type SplitResult, type SplitSummary } from "./split";
 import { type SequenceStats, SequenceStatsCalculator, type StatsOptions } from "./stats";
 import { SubseqExtractor, type SubseqOptions } from "./subseq";
-import { TransformProcessor } from "./transform";
+import * as Ops from "../internal/transform";
+import * as Fastq from "../internal/write-fastq";
+import { enumerate, type Position } from "../internal/enumerate";
+import { Source, recordsOf, defaultBackend, rejectOrdinary } from "../internal/ordinary";
 import { TranslateProcessor } from "./translate";
 import type {
   AlignmentFilterOptions,
-  AlignmentTransformOptions,
   AmpliconOptions,
   CleanOptions,
   ConcatOptions,
@@ -80,7 +66,6 @@ import type {
   SampleOptions,
   SortOptions,
   SplitOptions,
-  TransformOptions,
   TranslateOptions,
   ValidateOptions,
   WindowOptions,
@@ -90,77 +75,69 @@ import { type UniqueOptions, UniqueProcessor } from "./unique";
 import { ValidateProcessor } from "./validate";
 import { WindowsProcessor } from "./windows";
 
-const decodeQualityPattern = Schema.decodeUnknownSync(QualitySchema);
+// Numbering belongs to the continued pipeline, not to the shape of a record.
+type Origin<N extends boolean> = N extends true ? { readonly index: Position } : unknown;
+type Policy<N extends boolean> = {
+  finish<B extends AbstractSequence>(read: AbstractSequence & Origin<N>, edited: B): B & Origin<N>;
+};
+const ordinary: Policy<false> = { finish: (_, edited) => edited };
+const preserve: Policy<true> = { finish: (read, edited) => ({ ...edited, index: read.index }) };
+const enter = Symbol("enter");
 
-function withDefaultQuality(
-  record: AbstractSequence,
-  pattern: string
-): AbstractSequence & QualityScoreBearing {
-  const { id, sequence, description } = record;
-  const length = sequence.length;
-  const copies = pattern.length > 0 ? Math.ceil(length / pattern.length) : 0;
-  const scores = pattern.repeat(copies).substring(0, length);
-  return {
-    id,
-    sequence,
-    length,
-    quality: GenotypeString.fromString(scores),
-    qualityEncoding: "phred33",
-    ...(Predicate.isNotUndefined(description) && { description }),
-  };
+type Sorted<A> = A extends FastqSequence
+  ? FastqSequence
+  : A extends FastaSequence
+    ? FastaSequence
+    : FastaSequence | FastqSequence;
+type FilterFor<A> = FilterOptions &
+  ([A] extends [AlignmentRecord]
+    ? AlignmentFilterOptions
+    : { readonly [K in keyof AlignmentFilterOptions]?: never });
+
+// Unmigrated processors consume ordinary iterators. Reopen the processor on
+// every traversal; this boundary cannot carry Stream chunks or typed failures.
+function bridge<T>(iterate: () => AsyncIterable<T>): AsyncIterable<T> {
+  return { [Symbol.asyncIterator]: () => iterate()[Symbol.asyncIterator]() };
 }
-
-async function* fastqLines(source: AsyncIterable<AbstractSequence>, pattern: string) {
-  let checked: string | undefined;
-
-  for await (const input of source) {
-    const scored = scoredRecord(input);
-    const hasQuality = Option.isSome(scored);
-    if (!hasQuality && input.sequence.length > 0) {
-      checked ??= decodeQualityPattern({ quality: pattern, encoding: "phred33" });
-    }
-    const seq = hasQuality ? scored.value : withDefaultQuality(input, checked ?? "");
-    if (seq.sequence.length !== seq.quality.length) {
-      const issue = new SchemaIssue.InvalidValue({
-        message: "Sequence and quality lengths differ",
-      });
-      const atQuality = new SchemaIssue.Pointer(["quality"], issue);
-      throw new Schema.SchemaError(atQuality);
-    }
-    yield formatFastqText(seq);
-  }
+function later<A extends AbstractSequence>(iterate: () => AsyncIterable<A>) {
+  return seqops(bridge(iterate));
 }
 
 /**
- * Main SeqOps class providing fluent interface for sequence operations
- *
- * Enables Unix pipeline-style method chaining for processing genomic sequences.
- * All operations are lazy-evaluated and maintain streaming behavior for
- * memory efficiency with large datasets.
+ * Build a lazy pipeline with `seqops(asyncSource)` or `SeqOps.from(records)`.
+ * Construction does not pull input. Iteration, `collect` and writers consume
+ * the pipeline. Replaying it requires a replayable source.
  *
  * @example
- * ```typescript
- * // Basic pipeline
- * await seqops(sequences)
+ * ```ts
+ * await seqops(new FastqParser().parseFile("reads.fq"))
  *   .filter({ minLength: 100 })
  *   .transform({ reverseComplement: true })
- *   .subseq({ region: "100:500" })
- *   .writeFasta('output.fasta');
- *
- * // Complex filtering and analysis
- * const stats = await seqops(sequences)
- *   .quality({ minScore: 20, trim: true })
- *   .filter({ minLength: 50 })
- *   .stats({ detailed: true });
+ *   .writeFastq("reversed.fq.gz")
  * ```
  */
-export class SeqOps<T extends AbstractSequence> {
+export class SeqOps<
+  T extends AbstractSequence & Origin<N>,
+  N extends boolean = false,
+> extends Source<T> {
+  private constructor(
+    records: Stream.Stream<T, Cause.YieldableError>,
+    private readonly policy: Policy<N>
+  ) {
+    super(records);
+  }
+
+  static [enter]<A extends AbstractSequence>(source: AsyncIterable<A>) {
+    return new SeqOps(recordsOf(source), ordinary);
+  }
+
   /**
-   * Create a new SeqOps pipeline
-   *
-   * @param source - Input sequences (async iterable)
+   * Read an array in chunks. Each consumption starts a new traversal.
+   * Use `seqops` for an async iterable.
    */
-  constructor(private readonly source: AsyncIterable<T>) {}
+  static from<A extends AbstractSequence>(records: ReadonlyArray<A>) {
+    return new SeqOps(Stream.fromIterable(records, { chunkSize: 4096 }), ordinary);
+  }
 
   /**
    * Create SeqOps pipeline from JSON file
@@ -182,9 +159,8 @@ export class SeqOps<T extends AbstractSequence> {
    *
    * @performance O(n) memory - loads entire file. Use fromJSONL() for large datasets.
    */
-  static fromJSON(path: string, options?: JSONParseOptions): SeqOps<AbstractSequence> {
-    const parser = new JSONParser();
-    return new SeqOps(parser.parseFile(path, options));
+  static fromJSON(path: string, options?: JSONParseOptions) {
+    return later(() => new JSONParser().parseFile(path, options));
   }
 
   /**
@@ -215,104 +191,81 @@ export class SeqOps<T extends AbstractSequence> {
    *
    * @performance O(1) memory - streams line-by-line. Ideal for large files.
    */
-  static fromJSONL(path: string, options?: JSONParseOptions): SeqOps<AbstractSequence> {
-    const parser = new JSONLParser();
-    return new SeqOps(parser.parseFile(path, options));
+  static fromJSONL(path: string, options?: JSONParseOptions) {
+    return later(() => new JSONLParser().parseFile(path, options));
+  }
+
+  // Only processors that return the actual input records inherit numbering.
+  private select(iterate: () => AsyncIterable<T>) {
+    return new SeqOps(recordsOf(bridge(iterate)), this.policy);
   }
 
   /**
-   * Create SeqOps pipeline from array of sequences
-   *
-   * Convenient method to convert arrays to SeqOps pipelines.
-   * Most common use case for examples and small datasets.
-   *
-   * @param sequences - Array of sequences
-   * @returns New SeqOps instance
-   *
-   * @example
-   * ```typescript
-   * const sequences = [
-   *   { id: 'seq1', sequence: 'ATCG', length: 4 },
-   *   { id: 'seq2', sequence: 'GCTA', length: 4 }
-   * ];
-   *
-   * const result = await SeqOps.from(sequences)
-   *   .translate()
-   *   .writeFasta('proteins.fasta');
-   * ```
+   * Attach a zero-based `index` where this operation appears. Selection can
+   * leave gaps. Enumerate again to number the selected records consecutively.
    */
-  static from<T extends AbstractSequence>(sequences: T[]): SeqOps<T> {
-    async function* arrayToAsyncIterable(): AsyncIterable<T> {
-      for (const seq of sequences) {
-        yield seq;
-      }
-    }
-    return new SeqOps(arrayToAsyncIterable());
+  enumerate() {
+    return new SeqOps(this.records.pipe(enumerate), preserve);
   }
 
   /**
-   * Filter sequences based on criteria
-   *
-   * Remove sequences that don't meet specified criteria. All criteria
-   * within a single filter call are combined with AND logic.
-   *
-   * After calling `.enumerate()`, the index parameter becomes available in
-   * predicate functions, enabling position-based filtering.
-   *
-   * @param options - Filter criteria or custom predicate (with index after enumerate)
-   * @returns New SeqOps instance for chaining
+   * Edit each record synchronously. The second argument is the zero-based
+   * position in this map's input, independent of an earlier `enumerate()`.
+   * An enumerated pipeline carries its index even onto a fresh record.
+   * Use Effect's `Stream.mapEffect` for effectful edits.
    *
    * @example
-   * ```typescript
-   * // Filter by length and GC content
-   * seqops(sequences)
-   *   .filter({ minLength: 100, maxGC: 60 })
-   *   .filter({ hasAmbiguous: false });
-   *
-   * // Custom filter function
-   * seqops(sequences)
-   *   .filter((seq) => seq.id.startsWith('chr'));
-   *
-   * // With index (after enumerate) - keep even positions
-   * seqops(sequences)
-   *   .enumerate()
-   *   .filter((seq, idx) => idx % 2 === 0);
-   *
-   * // Async predicate with index
-   * seqops(sequences)
-   *   .enumerate()
-   *   .filter(async (seq, idx) => {
-   *     const valid = await validateSequence(seq);
-   *     return valid && idx < 1000;
-   *   });
-   *
-   * // Type preservation with FastqSequence
-   * seqops<FastqSequence>(reads)
-   *   .filter((seq) => seq.quality !== undefined);
-   * // Type: SeqOps<FastqSequence> ✅
+   * ```ts
+   * seqops(new AlignmentParser().parseFile("reads.bam"))
+   *   .map(Alignment.unmap)
+   *   .transform({ reverseComplement: true })
    * ```
    */
-  filter<U extends T & AlignmentRecord>(
-    this: SeqOps<U>,
-    options: FilterOptions & AlignmentFilterOptions
-  ): SeqOps<U>;
-  filter(
-    this: SeqOps<T & { index: number }>,
-    options: FilterOptions | ((seq: T, index: number) => boolean | Promise<boolean>)
-  ): SeqOps<T>;
-  filter(options: FilterOptions | ((seq: T) => boolean | Promise<boolean>)): SeqOps<T>;
-  filter(
-    options:
-      | (FilterOptions & Partial<AlignmentFilterOptions>)
-      | ((seq: T, index?: number) => boolean | Promise<boolean>)
-  ): SeqOps<T> {
-    // Handle predicate function
-    if (typeof options === "function") {
-      return new SeqOps<T>(this.filterWithPredicate(options));
-    }
+  map<B extends AbstractSequence>(
+    edit: (read: T, local: number) => B & (N extends true ? { readonly index?: Position } : unknown)
+  ) {
+    const records = this.records.pipe(
+      Stream.map((read, local) => this.policy.finish<B>(read, edit(read, local)))
+    );
+    return new SeqOps(records, this.policy);
+  }
 
-    const processor = new FilterProcessor();
-    return new SeqOps<T>(processor.process(this.source, options) as AsyncIterable<T>);
+  /**
+   * Change sequence content in bounded batches. Options are checked now;
+   * records are read only on consumption. A reversal reverses the corresponding
+   * encoded quality, not the record order. For mapped reads, trim soft clips
+   * before `map(Alignment.unmap)` and reverse only after detaching.
+   */
+  transform<const O extends Types.NoExcessProperties<Ops.TransformOptions<T>, O>>(options: O) {
+    const selected = Result.getOrThrow(Ops.decodeTransform(options));
+    const records = Ops.apply(this.records, selected, defaultBackend, (read, changed) =>
+      this.policy.finish(read, changed)
+    );
+    return new SeqOps(records, this.policy);
+  }
+
+  /**
+   * Keep records matching all selected conditions or a predicate.
+   * The predicate's second argument counts candidates from zero. Selection
+   * preserves the original record, including any enumerated `index`.
+   *
+   * @example
+   * ```ts
+   * reads.enumerate().filter((read, i) => i % 2 === 0 && read.length >= 100)
+   * ```
+   */
+  filter(
+    options: FilterFor<T> | ((seq: T, index: number) => boolean | Promise<boolean>)
+  ): SeqOps<T, N> {
+    if (Predicate.isFunction(options)) return this.select(() => this.filterWithPredicate(options));
+    return this.select(() => new FilterProcessor().process(this, options));
+  }
+
+  private async *filterWithPredicate(
+    predicate: (seq: T, index: number) => boolean | Promise<boolean>
+  ) {
+    let index = 0;
+    for await (const seq of this) if (await predicate(seq, index++)) yield seq;
   }
 
   /**
@@ -329,8 +282,8 @@ export class SeqOps<T extends AbstractSequence> {
    * @example
    * ```typescript
    * // Remove contamination sequences
-   * const contaminants = await seqops("contaminants.fasta").collectSet();
-   * await seqops("reads.fastq")
+   * const contaminants = await seqops(new FastaParser().parseFile("contaminants.fasta")).collectSet();
+   * await seqops(new FastqParser().parseFile("reads.fastq"))
    *   .filterBySet(contaminants, { exclude: true })
    *   .writeFastq("clean_reads.fastq");
    * ```
@@ -338,8 +291,8 @@ export class SeqOps<T extends AbstractSequence> {
    * @example
    * ```typescript
    * // Keep only sequences in whitelist
-   * const whitelist = await seqops("approved.fasta").collectSet();
-   * await seqops("candidates.fasta")
+   * const whitelist = await seqops(new FastaParser().parseFile("approved.fasta")).collectSet();
+   * await seqops(new FastaParser().parseFile("candidates.fasta"))
    *   .filterBySet(whitelist, { exclude: false })
    *   .writeFasta("approved_candidates.fasta");
    * ```
@@ -347,56 +300,25 @@ export class SeqOps<T extends AbstractSequence> {
    * @example
    * ```typescript
    * // Filter by sequence ID instead of sequence content
-   * const idSet = await seqops("targets.fasta").collectSet();
-   * seqops("all_sequences.fasta")
+   * const idSet = await seqops(new FastaParser().parseFile("targets.fasta")).collectSet();
+   * seqops(new FastaParser().parseFile("all_sequences.fasta"))
    *   .filterBySet(idSet, { by: "id" });
    * ```
    */
   filterBySet<U extends AbstractSequence>(
     set: SequenceSet<U>,
     options?: { exclude?: boolean; by?: "sequence" | "id" }
-  ): SeqOps<T> {
+  ): SeqOps<T, N> {
     const { exclude = false, by = "sequence" } = options || {};
-
-    return this.filter({
-      custom: (seq) => {
-        let inSet: boolean;
-        if (by === "sequence") {
-          // Check by sequence content (SequenceSet's native key)
-          inSet = set.has(seq.sequence.toString());
-        } else {
-          // Check by ID - need to iterate through set to find matching ID
-          inSet = set.toArray().some((s) => s.id === seq.id);
-        }
-        return exclude ? !inSet : inSet;
-      },
+    return this.filter((seq) => {
+      let inSet: boolean;
+      if (by === "sequence") {
+        inSet = set.has(seq.sequence.toString());
+      } else {
+        inSet = set.toArray().some((s) => s.id === seq.id);
+      }
+      return exclude ? !inSet : inSet;
     });
-  }
-
-  /**
-   * Transform sequence content
-   *
-   * Apply transformations that modify the sequence string itself.
-   *
-   * @param options - Transform options
-   * @returns New SeqOps instance for chaining
-   *
-   * @example
-   * ```typescript
-   * seqops(sequences)
-   *   .transform({ reverseComplement: true })
-   *   .transform({ upperCase: true })
-   *   .transform({ toRNA: true })
-   * ```
-   */
-  transform<U extends T & AlignmentRecord>(
-    this: SeqOps<U>,
-    options: TransformOptions & AlignmentTransformOptions
-  ): SeqOps<U>;
-  transform(options: TransformOptions): SeqOps<T>;
-  transform(options: TransformOptions & Partial<AlignmentTransformOptions>): SeqOps<T> {
-    const processor = new TransformProcessor();
-    return new SeqOps<T>(processor.process(this.source, options) as AsyncIterable<T>);
   }
 
   /**
@@ -457,47 +379,37 @@ export class SeqOps<T extends AbstractSequence> {
    *   .writeFasta('advanced_amplicons.fasta');
    * ```
    */
-
-  // Method overloads for clean IntelliSense
-  amplicon(forwardPrimer: string): SeqOps<T>;
-  amplicon(forwardPrimer: string, reversePrimer: string): SeqOps<T>;
-  amplicon(forwardPrimer: string, reversePrimer: string, maxMismatches: number): SeqOps<T>;
+  amplicon(forwardPrimer: string): SeqOps<AbstractSequence>;
+  amplicon(forwardPrimer: string, reversePrimer: string): SeqOps<AbstractSequence>;
+  amplicon(
+    forwardPrimer: string,
+    reversePrimer: string,
+    maxMismatches: number
+  ): SeqOps<AbstractSequence>;
   amplicon(
     forwardPrimer: string,
     reversePrimer: string,
     options: Partial<AmpliconOptions>
-  ): SeqOps<T>;
-  amplicon(options: AmpliconOptions): SeqOps<T>;
-
-  // Implementation handles all overloads
+  ): SeqOps<AbstractSequence>;
+  amplicon(options: AmpliconOptions): SeqOps<AbstractSequence>;
   amplicon(
     forwardPrimer: string | AmpliconOptions,
     reversePrimer?: string,
     maxMismatchesOrOptions?: number | Partial<AmpliconOptions>
-  ): SeqOps<T> {
-    const processor = new AmpliconProcessor();
-
-    // Clean overload resolution
+  ): SeqOps<AbstractSequence> {
     let options: AmpliconOptions;
-
-    if (typeof forwardPrimer === "object") {
-      // amplicon({ options })
+    if (!Predicate.isString(forwardPrimer)) {
       options = forwardPrimer;
     } else if (reversePrimer === undefined) {
-      // amplicon('PRIMER')
       options = { forwardPrimer };
     } else if (maxMismatchesOrOptions === undefined) {
-      // amplicon('FORWARD', 'REVERSE')
       options = { forwardPrimer, reversePrimer };
-    } else if (typeof maxMismatchesOrOptions === "number") {
-      // amplicon('FORWARD', 'REVERSE', 2)
+    } else if (Predicate.isNumber(maxMismatchesOrOptions)) {
       options = { forwardPrimer, reversePrimer, maxMismatches: maxMismatchesOrOptions };
     } else {
-      // amplicon('FORWARD', 'REVERSE', { options })
       options = { forwardPrimer, reversePrimer, ...maxMismatchesOrOptions };
     }
-
-    return new SeqOps<T>(processor.process(this.source, options) as AsyncIterable<T>);
+    return later(() => new AmpliconProcessor().process(this, options));
   }
 
   /**
@@ -517,18 +429,16 @@ export class SeqOps<T extends AbstractSequence> {
    *   .clean({ trimWhitespace: true, removeEmpty: true })
    * ```
    */
-  clean(options: CleanOptions): SeqOps<T> {
-    const processor = new CleanProcessor();
-    return new SeqOps<T>(processor.process(this.source, options) as AsyncIterable<T>);
+  clean(options: CleanOptions): SeqOps<AbstractSequence> {
+    return later(() => new CleanProcessor().process(this, options));
   }
 
   /**
    * FASTQ quality operations
    *
    * Filter, trim, and bin sequences based on quality scores.
-   * Supports filtering, trimming, and binning operations - all operations
-   * are optional and can be combined. Only affects FASTQ sequences;
-   * FASTA sequences pass through unchanged.
+   * For SAM/BAM records, select measured reads first. Detach them with
+   * `map(Alignment.unmap)` before trimming by quality.
    *
    * @param options - Quality filtering, trimming, and binning options
    * @returns New SeqOps instance for chaining
@@ -568,17 +478,22 @@ export class SeqOps<T extends AbstractSequence> {
    *   .quality({ bins: 2, boundaries: [25] })
    * ```
    */
-  quality<U extends T & QualityScoreBearing>(this: SeqOps<U>, options: QualityOptions): SeqOps<U> {
-    const processor = new QualityProcessor();
-    return new SeqOps<U>(processor.process(this.source, options));
+  quality<U extends T & (QualityScoreBearing | AlignmentRecord)>(
+    this: SeqOps<U, N>,
+    options: QualityOptions
+  ): SeqOps<Ops.Changed<U>>;
+  quality(
+    this: AsyncIterable<AbstractSequence & (QualityScoreBearing | AlignmentRecord)>,
+    options: QualityOptions
+  ): SeqOps<AbstractSequence> {
+    return later(() => new QualityProcessor().process(this, options));
   }
 
   /**
    * Convert FASTQ quality score encodings
    *
    * Convert quality scores between different encoding schemes (Phred+33, Phred+64, Solexa).
-   * Essential for legacy data processing and tool compatibility. Only affects FASTQ sequences;
-   * FASTA sequences pass through unchanged.
+   * Requires measured quality; a raw alignment may lack it.
    *
    * @param options - Conversion options
    * @returns New SeqOps instance for chaining
@@ -604,9 +519,15 @@ export class SeqOps<T extends AbstractSequence> {
    *   .stats({ detailed: true });
    * ```
    */
-  convert<U extends T & QualityScoreBearing>(this: SeqOps<U>, options: ConvertOptions): SeqOps<U> {
-    const processor = new ConvertProcessor();
-    return new SeqOps<U>(processor.process(this.source, options) as AsyncIterable<U>);
+  convert<U extends T & (QualityScoreBearing | AlignmentRecord)>(
+    this: SeqOps<U, N>,
+    options: ConvertOptions
+  ): SeqOps<Ops.Changed<U>>;
+  convert(
+    this: AsyncIterable<AbstractSequence & (QualityScoreBearing | AlignmentRecord)>,
+    options: ConvertOptions
+  ): SeqOps<AbstractSequence> {
+    return later(() => new ConvertProcessor().process(this, options));
   }
 
   /**
@@ -637,13 +558,10 @@ export class SeqOps<T extends AbstractSequence> {
    * ```
    */
   toFastqSequence<U extends T & FastaSequence>(
-    this: SeqOps<U>,
+    this: SeqOps<U, N>,
     options?: Fa2FqOptions
   ): SeqOps<FastqSequence> {
-    // The type constraint ensures U extends FastaSequence
-    // so this.source is AsyncIterable<U> where U extends FastaSequence
-    // fa2fq applies ValidateQuality internally for compile-time validation
-    return new SeqOps<FastqSequence>(fa2fq(this.source, options));
+    return later(() => fa2fq(this, options));
   }
 
   /**
@@ -673,12 +591,10 @@ export class SeqOps<T extends AbstractSequence> {
    * ```
    */
   toFastaSequence<U extends T & FastqSequence>(
-    this: SeqOps<U>,
+    this: SeqOps<U, N>,
     options?: Record<string, never>
   ): SeqOps<FastaSequence> {
-    // The type constraint ensures U extends FastqSequence
-    // so this.source is AsyncIterable<U> where U extends FastqSequence
-    return new SeqOps<FastaSequence>(fq2fa(this.source, options));
+    return later(() => fq2fa(this, options));
   }
 
   /**
@@ -696,9 +612,8 @@ export class SeqOps<T extends AbstractSequence> {
    *   .validate({ sequenceType: 'dna', action: 'fix', fixChar: 'N' })
    * ```
    */
-  validate(options: ValidateOptions): SeqOps<T> {
-    const processor = new ValidateProcessor();
-    return new SeqOps<T>(processor.process(this.source, options) as AsyncIterable<T>);
+  validate(options: ValidateOptions): SeqOps<AbstractSequence> {
+    return later(() => new ValidateProcessor().process(this, options));
   }
 
   /**
@@ -724,28 +639,20 @@ export class SeqOps<T extends AbstractSequence> {
    *   })
    * ```
    */
-
-  // Method overloads for clean IntelliSense
-  grep(pattern: string): SeqOps<T>;
-  grep(pattern: RegExp): SeqOps<T>;
-  grep(pattern: string, target: "sequence" | "id" | "description"): SeqOps<T>;
-  grep(pattern: RegExp, target: "sequence" | "id" | "description"): SeqOps<T>;
-  grep(options: GrepOptions): SeqOps<T>;
-
-  // Implementation handles all overloads
+  grep(pattern: string): SeqOps<T, N>;
+  grep(pattern: RegExp): SeqOps<T, N>;
+  grep(pattern: string, target: "sequence" | "id" | "description"): SeqOps<T, N>;
+  grep(pattern: RegExp, target: "sequence" | "id" | "description"): SeqOps<T, N>;
+  grep(options: GrepOptions): SeqOps<T, N>;
   grep(
     pattern: string | RegExp | GrepOptions,
     target: "sequence" | "id" | "description" = "sequence"
-  ): SeqOps<T> {
-    const processor = new GrepProcessor();
-
-    // Handle overloaded parameters for better DX
+  ): SeqOps<T, N> {
     const options: GrepOptions =
-      typeof pattern === "object" && "pattern" in pattern
+      !Predicate.isString(pattern) && "pattern" in pattern
         ? pattern // TypeScript knows this is GrepOptions
         : { pattern, target }; // TypeScript knows pattern is string | RegExp here
-
-    return new SeqOps<T>(processor.process(this.source, options) as AsyncIterable<T>);
+    return this.select(() => new GrepProcessor().process(this, options));
   }
 
   /**
@@ -772,27 +679,15 @@ export class SeqOps<T extends AbstractSequence> {
   static concat(
     filePaths: string[],
     handleDuplicateIds: "suffix" | "ignore" = "ignore"
-  ): SeqOps<FastaSequence> {
-    // Use ConcatProcessor with an empty base source
-    const processor = new ConcatProcessor();
-
-    // Map simple duplicate handling to ConcatProcessor's idConflictResolution
+  ): SeqOps<AbstractSequence> {
     const idConflictResolution: "suffix" | "ignore" =
       handleDuplicateIds === "suffix" ? "suffix" : "ignore";
-
-    // Create empty async iterable as base source
-    async function* emptySource(): AsyncIterable<FastaSequence> {
-      // Yields nothing - all sequences come from filePaths
-    }
-
+    const emptySource = SeqOps.from<FastaSequence>([]);
     const options: ConcatOptions = {
       sources: filePaths,
       idConflictResolution,
     };
-
-    return new SeqOps<FastaSequence>(
-      processor.process(emptySource(), options) as AsyncIterable<FastaSequence>
-    );
+    return later(() => new ConcatProcessor().process(emptySource, options));
   }
 
   /**
@@ -827,31 +722,9 @@ export class SeqOps<T extends AbstractSequence> {
   concat(
     sources: Array<string | AsyncIterable<AbstractSequence>>,
     options?: Omit<ConcatOptions, "sources">
-  ): SeqOps<T> {
-    const processor = new ConcatProcessor();
+  ): SeqOps<AbstractSequence> {
     const fullOptions: ConcatOptions = { ...options, sources };
-    return new SeqOps<T>(processor.process(this.source, fullOptions) as AsyncIterable<T>);
-  }
-
-  /**
-   * Helper for legacy predicate filter
-   * @private
-   */
-  private async *filterWithPredicate(
-    predicate: (seq: T, index?: number) => boolean | Promise<boolean>
-  ): AsyncIterable<T> {
-    for await (const seq of this.source) {
-      let keep: boolean;
-      if ("index" in seq && typeof seq.index === "number") {
-        keep = await predicate(seq, seq.index);
-      } else {
-        keep = await predicate(seq);
-      }
-
-      if (keep) {
-        yield seq;
-      }
-    }
+    return later(() => new ConcatProcessor().process(this, fullOptions));
   }
 
   /**
@@ -872,9 +745,13 @@ export class SeqOps<T extends AbstractSequence> {
    *   })
    * ```
    */
-  subseq(options: SubseqOptions): SeqOps<T> {
-    const extractor = new SubseqExtractor();
-    return new SeqOps(extractor.extract(this.source, options));
+  subseq(
+    options: SubseqOptions
+  ): SeqOps<
+    T extends QualityScoreBearing ? AbstractSequence & QualityScoreBearing : AbstractSequence
+  >;
+  subseq(options: SubseqOptions): SeqOps<AbstractSequence> {
+    return later(() => new SubseqExtractor().extract(this, options));
   }
 
   /**
@@ -923,22 +800,14 @@ export class SeqOps<T extends AbstractSequence> {
    * @returns New SeqOps instance with KmerSequence<K> type
    */
   windows<K extends number>(options: WindowOptions<K>): SeqOps<KmerSequence<K>>;
-
   windows<K extends number>(
     sizeOrOptions: K | WindowOptions<K>,
     maybeOptions?: Omit<WindowOptions<K>, "size">
   ): SeqOps<KmerSequence<K>> {
-    const processor = new WindowsProcessor<K>();
-
-    let fullOptions: WindowOptions<K>;
-    if (typeof sizeOrOptions === "number") {
-      fullOptions = { ...maybeOptions, size: sizeOrOptions } as WindowOptions<K>;
-    } else {
-      fullOptions = sizeOrOptions;
-    }
-
-    const result = processor.process(this.source, fullOptions);
-    return new SeqOps<KmerSequence<K>>(result);
+    const options = Predicate.isNumber(sizeOrOptions)
+      ? { ...maybeOptions, size: sizeOrOptions }
+      : sizeOrOptions;
+    return later(() => new WindowsProcessor<K>().process(this, options));
   }
 
   /**
@@ -957,17 +826,9 @@ export class SeqOps<T extends AbstractSequence> {
     sizeOrOptions: K | WindowOptions<K>,
     maybeOptions?: Omit<WindowOptions<K>, "size">
   ): SeqOps<KmerSequence<K>> {
-    const processor = new WindowsProcessor<K>();
-
-    let fullOptions: WindowOptions<K>;
-    if (typeof sizeOrOptions === "number") {
-      fullOptions = { ...maybeOptions, size: sizeOrOptions } as WindowOptions<K>;
-    } else {
-      fullOptions = sizeOrOptions;
-    }
-
-    const result = processor.process(this.source, fullOptions);
-    return new SeqOps<KmerSequence<K>>(result);
+    return Predicate.isNumber(sizeOrOptions)
+      ? this.windows(sizeOrOptions, maybeOptions ?? {})
+      : this.windows(sizeOrOptions);
   }
 
   /**
@@ -986,17 +847,9 @@ export class SeqOps<T extends AbstractSequence> {
     sizeOrOptions: K | WindowOptions<K>,
     maybeOptions?: Omit<WindowOptions<K>, "size">
   ): SeqOps<KmerSequence<K>> {
-    const processor = new WindowsProcessor<K>();
-
-    let fullOptions: WindowOptions<K>;
-    if (typeof sizeOrOptions === "number") {
-      fullOptions = { ...maybeOptions, size: sizeOrOptions } as WindowOptions<K>;
-    } else {
-      fullOptions = sizeOrOptions;
-    }
-
-    const result = processor.process(this.source, fullOptions);
-    return new SeqOps<KmerSequence<K>>(result);
+    return Predicate.isNumber(sizeOrOptions)
+      ? this.windows(sizeOrOptions, maybeOptions ?? {})
+      : this.windows(sizeOrOptions);
   }
 
   /**
@@ -1012,16 +865,8 @@ export class SeqOps<T extends AbstractSequence> {
    * seqops(sequences).head(1000)
    * ```
    */
-  head(n: number): SeqOps<T> {
-    async function* take(source: AsyncIterable<AbstractSequence>) {
-      let count = 0;
-      for await (const seq of source) {
-        if (count >= n) break;
-        yield seq;
-        count++;
-      }
-    }
-    return new SeqOps<T>(take(this.source) as AsyncIterable<T>);
+  head(n: number): SeqOps<T, N> {
+    return this.select(() => take(this, n));
   }
 
   /**
@@ -1040,7 +885,7 @@ export class SeqOps<T extends AbstractSequence> {
    * seqops(sequences).take(1000)
    * ```
    */
-  take(n: number): SeqOps<T> {
+  take(n: number): SeqOps<T, N> {
     return this.head(n);
   }
 
@@ -1052,45 +897,36 @@ export class SeqOps<T extends AbstractSequence> {
    *
    * @example Quick sampling (default reservoir strategy)
    * ```typescript
-   * seqops('input.fastq').sample(1000)  // Exactly 1000 sequences
+   * seqops(new FastqParser().parseFile("input.fastq")).sample(1000)  // Exactly 1000 sequences
    * ```
    *
    * @example Fraction-based streaming
    * ```typescript
-   * seqops('huge.fastq').sample({ fraction: 0.1 })  // ~10% of sequences
+   * seqops(new FastqParser().parseFile("huge.fastq")).sample({ fraction: 0.1 })  // ~10% of sequences
    * ```
    *
    * @example Reproducible paired-end sampling
    * ```typescript
    * const seed = 42;
-   * seqops('R1.fastq').sample({ fraction: 0.05, seed })
-   * seqops('R2.fastq').sample({ fraction: 0.05, seed })
+   * seqops(new FastqParser().parseFile("R1.fastq")).sample({ fraction: 0.05, seed })
+   * seqops(new FastqParser().parseFile("R2.fastq")).sample({ fraction: 0.05, seed })
    * ```
    *
    * @param count - Number of sequences to sample
    * @param strategy - Sampling strategy ('reservoir', 'systematic', or 'random')
    * @param options - Detailed sampling options
    */
-
-  // Method overloads for clean IntelliSense
-  sample(count: number): SeqOps<T>;
-  sample(count: number, strategy: "random" | "systematic" | "reservoir"): SeqOps<T>;
-  sample(options: SampleOptions): SeqOps<T>;
-
-  // Implementation handles all overloads
+  sample(count: number): SeqOps<T, N>;
+  sample(count: number, strategy: "random" | "systematic" | "reservoir"): SeqOps<T, N>;
+  sample(options: SampleOptions): SeqOps<T, N>;
   sample(
     count: number | SampleOptions,
     strategy: "random" | "systematic" | "reservoir" = "reservoir"
-  ): SeqOps<T> {
-    const processor = new SampleProcessor();
-
-    // Handle overloaded parameters for better DX
-    const options: SampleOptions =
-      typeof count === "number"
-        ? { n: count, strategy } // Simple count with optional strategy
-        : count; // Full options object provided
-
-    return new SeqOps<T>(processor.process(this.source, options) as AsyncIterable<T>);
+  ): SeqOps<T, N> {
+    const options: SampleOptions = Predicate.isNumber(count)
+      ? { n: count, strategy } // Simple count with optional strategy
+      : count; // Full options object provided
+    return this.select(() => new SampleProcessor().process(this, options));
   }
 
   /**
@@ -1114,21 +950,16 @@ export class SeqOps<T extends AbstractSequence> {
    *
    * ```
    */
-  sort(options: SortOptions = {}): SeqOps<T> {
-    const processor = new SortProcessor();
-    return new SeqOps<T>(processor.process(this.source, options) as AsyncIterable<T>);
+  sort(options?: SortOptions): SeqOps<Sorted<T>>;
+  sort(options: SortOptions = {}): SeqOps<AbstractSequence> {
+    return later(() => new SortProcessor().process(this, options));
   }
 
   /**
    * Sort with a JavaScript comparator. Collects all records in memory and never spills.
    */
-  sortWith(compare: (a: T, b: T) => number): SeqOps<T> {
-    async function* compareInMemory(source: AsyncIterable<T>) {
-      const records: T[] = [];
-      for await (const record of source) records.push(record);
-      yield* records.sort(compare);
-    }
-    return new SeqOps<T>(compareInMemory(this.source));
+  sortWith(compare: (a: T, b: T) => number): SeqOps<T, N> {
+    return this.select(() => compareInMemory(this, compare));
   }
 
   /**
@@ -1144,7 +975,7 @@ export class SeqOps<T extends AbstractSequence> {
    *   .sortByLength()        // Shortest first (default)
    * ```
    */
-  sortByLength(order: "asc" | "desc" = "asc"): SeqOps<T> {
+  sortByLength(order: "asc" | "desc" = "asc"): SeqOps<Sorted<T>> {
     return this.sort({ by: "length", order });
   }
 
@@ -1154,7 +985,7 @@ export class SeqOps<T extends AbstractSequence> {
    * @param order - Sort order: 'asc' or 'desc' (default: 'asc')
    * @returns New SeqOps instance for chaining
    */
-  sortById(order: "asc" | "desc" = "asc"): SeqOps<T> {
+  sortById(order: "asc" | "desc" = "asc"): SeqOps<Sorted<T>> {
     return this.sort({ by: "id", order });
   }
 
@@ -1164,7 +995,7 @@ export class SeqOps<T extends AbstractSequence> {
    * @param order - Sort order: 'asc' or 'desc' (default: 'asc')
    * @returns New SeqOps instance for chaining
    */
-  sortByGC(order: "asc" | "desc" = "asc"): SeqOps<T> {
+  sortByGC(order: "asc" | "desc" = "asc"): SeqOps<Sorted<T>> {
     return this.sort({ by: "gc", order });
   }
 
@@ -1191,23 +1022,14 @@ export class SeqOps<T extends AbstractSequence> {
    *   })
    * ```
    */
-
-  // Method overloads for clean IntelliSense
-  rmdup(by: "sequence" | "id" | "both"): SeqOps<T>;
-  rmdup(by: "sequence" | "id" | "both", exact: boolean): SeqOps<T>;
-  rmdup(options: RmdupOptions): SeqOps<T>;
-
-  // Implementation handles all overloads
-  rmdup(by: "sequence" | "id" | "both" | RmdupOptions, exact: boolean = false): SeqOps<T> {
-    const processor = new RmdupProcessor();
-
-    // Handle overloaded parameters for better DX
-    const options: RmdupOptions =
-      typeof by === "string"
-        ? { by, exact } // Simple by + exact parameters
-        : by; // Full options object provided
-
-    return new SeqOps<T>(processor.process(this.source, options) as AsyncIterable<T>);
+  rmdup(by: "sequence" | "id" | "both"): SeqOps<T, N>;
+  rmdup(by: "sequence" | "id" | "both", exact: boolean): SeqOps<T, N>;
+  rmdup(options: RmdupOptions): SeqOps<T, N>;
+  rmdup(by: "sequence" | "id" | "both" | RmdupOptions, exact: boolean = false): SeqOps<T, N> {
+    const options: RmdupOptions = Predicate.isString(by)
+      ? { by, exact } // Simple by + exact parameters
+      : by; // Full options object provided
+    return this.select(() => new RmdupProcessor().process(this, options));
   }
 
   /**
@@ -1229,8 +1051,9 @@ export class SeqOps<T extends AbstractSequence> {
    * // Result: "id_1", "id_2", "id_3"
    * ```
    */
-  rename(options?: RenameOptions): SeqOps<T> {
-    return new SeqOps(rename(this.source, options));
+  rename(options?: RenameOptions): SeqOps<Ops.Changed<T>>;
+  rename(options?: RenameOptions): SeqOps<AbstractSequence> {
+    return later(() => rename(this, options));
   }
 
   /**
@@ -1278,9 +1101,8 @@ export class SeqOps<T extends AbstractSequence> {
    * });
    * ```
    */
-  unique(options?: UniqueOptions): SeqOps<T> {
-    const processor = new UniqueProcessor<T>();
-    return new SeqOps<T>(processor.process(this.source, options || {}));
+  unique(options?: UniqueOptions): SeqOps<T, N> {
+    return this.select(() => new UniqueProcessor<T>().process(this, options || {}));
   }
 
   /**
@@ -1315,8 +1137,8 @@ export class SeqOps<T extends AbstractSequence> {
    * })
    * ```
    */
-  replace(options: ReplaceOptions): SeqOps<T> {
-    return new SeqOps(replace(this.source, options));
+  replace(options: ReplaceOptions): SeqOps<AbstractSequence> {
+    return later(() => replace(this, options));
   }
 
   /**
@@ -1344,16 +1166,11 @@ export class SeqOps<T extends AbstractSequence> {
    *   })
    * ```
    */
-  translate(geneticCode?: number | TranslateOptions): SeqOps<T> {
-    const processor = new TranslateProcessor();
-
-    // Handle progressive disclosure for better DX
-    const options: TranslateOptions =
-      typeof geneticCode === "number"
-        ? { geneticCode } // Simple: just genetic code, use defaults
-        : geneticCode || {}; // Full options object or empty defaults
-
-    return new SeqOps<T>(processor.process(this.source, options) as AsyncIterable<T>);
+  translate(geneticCode?: number | TranslateOptions): SeqOps<FastaSequence> {
+    const options: TranslateOptions = Predicate.isNumber(geneticCode)
+      ? { geneticCode } // Simple: just genetic code, use defaults
+      : geneticCode || {}; // Full options object or empty defaults
+    return later(() => new TranslateProcessor().process(this, options));
   }
 
   /**
@@ -1367,7 +1184,7 @@ export class SeqOps<T extends AbstractSequence> {
    *   .translateMito()  // Genetic code 2 - Vertebrate Mitochondrial
    * ```
    */
-  translateMito(): SeqOps<T> {
+  translateMito(): SeqOps<FastaSequence> {
     return this.translate({ geneticCode: 2 });
   }
 
@@ -1384,7 +1201,7 @@ export class SeqOps<T extends AbstractSequence> {
    *   .translateAllFrames(2)   // All frames with mito code
    * ```
    */
-  translateAllFrames(geneticCode: number = 1): SeqOps<T> {
+  translateAllFrames(geneticCode: number = 1): SeqOps<FastaSequence> {
     return this.translate({
       geneticCode,
       allFrames: true,
@@ -1406,7 +1223,7 @@ export class SeqOps<T extends AbstractSequence> {
    *   .translateOrf(50, 2)     // 50 aa minimum, mito code
    * ```
    */
-  translateOrf(minLength: number = 30, geneticCode: number = 1): SeqOps<T> {
+  translateOrf(minLength: number = 30, geneticCode: number = 1): SeqOps<FastaSequence> {
     return this.translate({
       geneticCode,
       orfsOnly: true,
@@ -1458,7 +1275,7 @@ export class SeqOps<T extends AbstractSequence> {
    */
   async split(options: SplitOptions): Promise<SplitSummary> {
     const processor = new SplitProcessor();
-    return processor.split(this.source, options);
+    return processor.split(this, options);
   }
 
   /**
@@ -1508,7 +1325,7 @@ export class SeqOps<T extends AbstractSequence> {
    */
   async *splitToStream(options: SplitOptions): AsyncIterable<SplitResult> {
     const processor = new SplitProcessor();
-    yield* processor.process(this.source, options);
+    yield* processor.process(this, options);
   }
 
   /**
@@ -1618,7 +1435,7 @@ export class SeqOps<T extends AbstractSequence> {
    * ```
    */
   async splitById(pattern: string | RegExp, outputDir = "./split"): Promise<SplitSummary> {
-    const regex = typeof pattern === "string" ? new RegExp(pattern) : pattern;
+    const regex = Predicate.isString(pattern) ? new RegExp(pattern) : pattern;
     return this.split({ mode: "by-id", idRegex: regex.source, outputDir });
   }
 
@@ -1668,14 +1485,14 @@ export class SeqOps<T extends AbstractSequence> {
    * @example
    * ```typescript
    * const stats = await seqops(sequences)
-   *   .seq({ minLength: 100 })
+   *   .filter({ minLength: 100 })
    *   .stats({ detailed: true });
    * console.log(`N50: ${stats.n50}`);
    * ```
    */
   async stats(options: StatsOptions = {}): Promise<SequenceStats> {
     const calculator = new SequenceStatsCalculator();
-    return calculator.calculateStats(this.source, options);
+    return calculator.calculateStats(this, options);
   }
 
   /**
@@ -1690,7 +1507,7 @@ export class SeqOps<T extends AbstractSequence> {
    * @example
    * ```typescript
    * await seqops(sequences)
-   *   .seq({ reverseComplement: true })
+   *   .transform({ reverseComplement: true })
    *   .writeFasta('output.fasta');
    * ```
    */
@@ -1702,72 +1519,32 @@ export class SeqOps<T extends AbstractSequence> {
       lineWidth: options.wrapWidth ?? 80,
       compress: options.compress ?? false,
     });
-
-    const sequences = (async function* (source: AsyncIterable<AbstractSequence>) {
-      for await (const seq of source) {
-        yield {
-          format: "fasta" as const,
-          id: seq.id,
-          sequence: seq.sequence,
-          length: seq.length,
-          ...(seq.description !== undefined && { description: seq.description }),
-        } satisfies FastaSequence;
-      }
-    })(this.source);
-
+    const sequences = fastaRecords(this);
     await writer.writeFile(path, sequences);
   }
 
   /**
-   * Write sequences to FASTQ file
-   *
-   * Terminal operation that writes all sequences in FASTQ format.
-   * Only unscored records use the default. Incomplete quality pairs fail validation.
-   * Opening truncates the destination; a later failure can leave partial output.
-   * Destination errors surface as platform errors, not formatter errors.
-   *
-   * @param path - Output file path
-   * @param defaultQuality - Default quality string for FASTA sequences
-   * @returns Promise resolving when write is complete
+   * Stream to a file, selecting gzip or Zstd by extension. Unscored sequences
+   * use the repeated Phred+33 pattern `defaultQuality` (default `"I"`).
+   * Missing alignment scores and incomplete score pairs are errors. A failed
+   * write can leave a partial file.
    *
    * @example
-   * ```typescript
-   * await seqops(sequences)
-   *   .seq({ minQuality: 20 })
-   *   .writeFastq('output.fastq', 'IIIIIIIIII');
+   * ```ts
+   * await seqops(reads).writeFastq("reads.fq.gz", { defaultQuality: "!" })
    * ```
    */
-  async writeFastq(path: string, defaultQuality: string = "I"): Promise<void> {
-    const lines = fastqLines(this.source, defaultQuality);
-    const write = writeText(path, lines).pipe(Effect.provide(IOLayer));
-    await Effect.runPromise(write);
+  writeFastq(path: string, options: Fastq.Options = {}) {
+    return this.records
+      .pipe(Fastq.fileSystemSink(path, options, "I"), Effect.provide(IOLayer), Effect.runPromise)
+      .catch(rejectOrdinary);
   }
 
-  // --- Tabular methods (writeJSON, writeJSONL, toTabular, fx2tab, asRows,
-  //     writeTSV, writeCSV, writeDSV) have moved to @genotype-ts/tabular ---
-
   /**
-   * Collect all sequences into an array
-   *
-   * Terminal operation that materializes all sequences in memory.
-   * Use with caution on large datasets.
-   *
-   * @returns Promise resolving to array of sequences
-   *
-   * @example
-   * ```typescript
-   * const sequences = await seqops(input)
-   *   .seq({ minLength: 100 })
-   *   .collect();
-   * console.log(`Collected ${sequences.length} sequences`);
-   * ```
+   * Consume the pipeline into an array. For large inputs prefer iteration or a writer.
    */
-  async collect(): Promise<T[]> {
-    const results: T[] = [];
-    for await (const seq of this.source) {
-      results.push(seq);
-    }
-    return results;
+  collect(): Promise<T[]> {
+    return this.records.pipe(Stream.runCollect, Effect.runPromise).catch(rejectOrdinary);
   }
 
   /**
@@ -1788,7 +1565,7 @@ export class SeqOps<T extends AbstractSequence> {
    *
    * @returns Promise<SequenceSet<T>> for generic sequences
    */
-  collectSet(this: SeqOps<T>): Promise<SequenceSet<T>>;
+  collectSet(this: SeqOps<T, N>): Promise<SequenceSet<T>>;
 
   /**
    * Collect sequences into a set with automatic type discrimination
@@ -1809,26 +1586,19 @@ export class SeqOps<T extends AbstractSequence> {
    * // Type: KmerSet<21> - only accepts union(other: KmerSet<21>)
    *
    * // FASTA case - returns SequenceSet<FastaSequence>
-   * const fastaSet = await seqops("genome.fasta")
+   * const fastaSet = await seqops(new FastaParser().parseFile("genome.fasta"))
    *   .collectSet();
    * // Type: SequenceSet<FastaSequence>
    * ```
    */
   async collectSet(): Promise<SequenceSet<T> | KmerSet<any>> {
     const sequences = [];
-    for await (const seq of this.source) {
+    for await (const seq of this) {
       sequences.push(seq);
     }
-
-    // Runtime check: Is this a KmerSequence?
     if (sequences.length > 0 && sequences[0] && "kmerSize" in sequences[0]) {
-      // Return KmerSet for k-mers
-      // Note: K type cannot be preserved at compile time since T is generic,
-      // but runtime behavior is correct. The return type KmerSet<any> reflects this.
       return new KmerSet(sequences as unknown as KmerSequence[]);
     }
-
-    // Return generic SequenceSet for other types
     return new SequenceSet<T>(sequences);
   }
 
@@ -1848,126 +1618,10 @@ export class SeqOps<T extends AbstractSequence> {
    */
   async count(): Promise<number> {
     let count = 0;
-    for await (const _seq of this.source) {
+    for await (const _seq of this) {
       count++;
     }
     return count;
-  }
-
-  /**
-   * Transform sequences with a mapping function
-   *
-   * Transforms each sequence in the stream using the provided function.
-   * Type parameter U is inferred from the return type of the mapping function,
-   * allowing type transformations while preserving specific sequence types
-   * when the mapping function returns the same type.
-   *
-   * After calling `.enumerate()`, the index parameter becomes available in
-   * the mapping function signature.
-   *
-   * @template U - Output sequence type (defaults to T for type preservation)
-   * @param fn - Mapping function (with index after enumerate)
-   * @returns New SeqOps with transformed sequences
-   *
-   * @example
-   * ```typescript
-   * // Transform without index
-   * seqops<FastqSequence>(reads)
-   *   .map((seq) => ({ ...seq, id: `sample1_${seq.id}` }));
-   * // Type preserved: SeqOps<FastqSequence>
-   *
-   * // Transform with index (after enumerate)
-   * seqops(sequences)
-   *   .enumerate()
-   *   .map((seq, idx) => ({
-   *     ...seq,
-   *     description: `position=${idx} ${seq.description || ""}`,
-   *   }));
-   *
-   * // Async transformation
-   * seqops(sequences)
-   *   .map(async (seq) => {
-   *     const annotation = await fetchAnnotation(seq.id);
-   *     return { ...seq, description: annotation };
-   *   });
-   * ```
-   */
-  map<U extends AbstractSequence = T>(
-    this: SeqOps<T & { index: number }>,
-    fn: (seq: T, index: number) => U | Promise<U>
-  ): SeqOps<U>;
-  map<U extends AbstractSequence = T>(fn: (seq: T) => U | Promise<U>): SeqOps<U>;
-  map<U extends AbstractSequence = T>(
-    fn: ((seq: T) => U | Promise<U>) | ((seq: T, index: number) => U | Promise<U>)
-  ): SeqOps<U> {
-    async function* mapGenerator(source: AsyncIterable<T>) {
-      for await (const seq of source) {
-        if ("index" in seq && typeof seq.index === "number") {
-          yield await (fn as (seq: T, index: number) => U | Promise<U>)(seq, seq.index);
-        } else {
-          yield await (fn as (seq: T) => U | Promise<U>)(seq);
-        }
-      }
-    }
-    return new SeqOps<U>(mapGenerator(this.source));
-  }
-
-  /**
-   * Attach index to each sequence
-   *
-   * Adds a zero-based index property to each sequence in the stream.
-   * After calling this method, downstream operations like `.map()` and `.filter()`
-   * can access the index parameter in their callback functions.
-   *
-   * The index represents the position of the sequence in the stream (0-based).
-   *
-   * @returns New SeqOps with sequences that have an index property
-   *
-   * @example
-   * ```typescript
-   * // Enable index parameter in downstream operations
-   * const results = await seqops<FastqSequence>(reads)
-   *   .enumerate()
-   *   .filter((seq, idx) => idx < 10000) // Index available
-   *   .map((seq, idx) => ({
-   *     ...seq,
-   *     description: `${seq.description} pos=${idx}`,
-   *   }))
-   *   .collect();
-   *
-   * // Type: Array<FastqSequence & { index: number }> ✅
-   * results[0].quality; // ✅ Exists (FastqSequence preserved)
-   * results[0].index;   // ✅ Exists (from enumerate)
-   * ```
-   *
-   * @example
-   * ```typescript
-   * // Position-based filtering
-   * seqops(sequences)
-   *   .enumerate()
-   *   .filter((seq, idx) => idx % 2 === 0) // Keep even positions
-   *   .writeFasta('even_positions.fasta');
-   * ```
-   *
-   * @example
-   * ```typescript
-   * // Progress tracking
-   * seqops(sequences)
-   *   .enumerate()
-   *   .tap((seq, idx) => {
-   *     if (idx % 1000 === 0) console.log(`Processed ${idx}`);
-   *   })
-   *   .filter({ minLength: 100 });
-   * ```
-   */
-  enumerate(): SeqOps<T & { index: number }> {
-    async function* enumerateGenerator(source: AsyncIterable<T>) {
-      let index = 0;
-      for await (const seq of source) {
-        yield { ...seq, index: index++ } as T & { index: number };
-      }
-    }
-    return new SeqOps<T & { index: number }>(enumerateGenerator(this.source));
   }
 
   /**
@@ -2032,24 +1686,14 @@ export class SeqOps<T extends AbstractSequence> {
    * ```
    */
   tap(
-    this: SeqOps<T & { index: number }>,
+    this: SeqOps<T & { index: number }, N>,
     fn: (seq: T, index: number) => void | Promise<void>
-  ): SeqOps<T>;
-  tap(fn: (seq: T) => void | Promise<void>): SeqOps<T>;
+  ): SeqOps<T, N>;
+  tap(fn: (seq: T) => void | Promise<void>): SeqOps<T, N>;
   tap(
     fn: ((seq: T) => void | Promise<void>) | ((seq: T, index: number) => void | Promise<void>)
-  ): SeqOps<T> {
-    async function* tapGenerator(source: AsyncIterable<T>) {
-      for await (const seq of source) {
-        if ("index" in seq && typeof seq.index === "number") {
-          await (fn as (seq: T, index: number) => void | Promise<void>)(seq, seq.index);
-        } else {
-          await (fn as (seq: T) => void | Promise<void>)(seq);
-        }
-        yield seq;
-      }
-    }
-    return new SeqOps<T>(tapGenerator(this.source));
+  ): SeqOps<T, N> {
+    return this.select(() => tapRecords(this, fn));
   }
 
   /**
@@ -2110,7 +1754,7 @@ export class SeqOps<T extends AbstractSequence> {
    * ```
    */
   flatMap<U extends AbstractSequence = T>(
-    this: SeqOps<T & { index: number }>,
+    this: SeqOps<T & { index: number }, N>,
     fn: (seq: T, index: number) => U[] | AsyncIterable<U> | Promise<U[]>
   ): SeqOps<U>;
   flatMap<U extends AbstractSequence = T>(
@@ -2121,32 +1765,7 @@ export class SeqOps<T extends AbstractSequence> {
       | ((seq: T) => U[] | AsyncIterable<U> | Promise<U[]>)
       | ((seq: T, index: number) => U[] | AsyncIterable<U> | Promise<U[]>)
   ): SeqOps<U> {
-    async function* flatMapGenerator(source: AsyncIterable<T>) {
-      for await (const seq of source) {
-        let result: U[] | AsyncIterable<U>;
-
-        if ("index" in seq && typeof seq.index === "number") {
-          result = await (fn as (seq: T, index: number) => U[] | AsyncIterable<U> | Promise<U[]>)(
-            seq,
-            seq.index
-          );
-        } else {
-          result = await (fn as (seq: T) => U[] | AsyncIterable<U> | Promise<U[]>)(seq);
-        }
-
-        // Handle both arrays and async iterables
-        if (Symbol.asyncIterator in result) {
-          for await (const item of result) {
-            yield item;
-          }
-        } else {
-          for (const item of result) {
-            yield item;
-          }
-        }
-      }
-    }
-    return new SeqOps<U>(flatMapGenerator(this.source));
+    return later(() => expandRecords(this, fn));
   }
 
   /**
@@ -2189,15 +1808,15 @@ export class SeqOps<T extends AbstractSequence> {
    * ```
    */
   async forEach(
-    this: SeqOps<T & { index: number }>,
+    this: SeqOps<T & { index: number }, N>,
     fn: (seq: T, index: number) => void | Promise<void>
   ): Promise<void>;
   async forEach(fn: (seq: T) => void | Promise<void>): Promise<void>;
   async forEach(
     fn: ((seq: T) => void | Promise<void>) | ((seq: T, index: number) => void | Promise<void>)
   ): Promise<void> {
-    for await (const seq of this.source) {
-      if ("index" in seq && typeof seq.index === "number") {
+    for await (const seq of this) {
+      if ("index" in seq && Predicate.isNumber(seq.index)) {
         await (fn as (seq: T, index: number) => void | Promise<void>)(seq, seq.index);
       } else {
         await (fn as (seq: T) => void | Promise<void>)(seq);
@@ -2250,32 +1869,27 @@ export class SeqOps<T extends AbstractSequence> {
    * ```
    */
   async reduce(
-    this: SeqOps<T & { index: number }>,
+    this: SeqOps<T & { index: number }, N>,
     fn: (accumulator: T, seq: T, index: number) => T | Promise<T>
   ): Promise<T | undefined>;
   async reduce(fn: (accumulator: T, seq: T) => T | Promise<T>): Promise<T | undefined>;
   async reduce(
     fn: ((acc: T, seq: T) => T | Promise<T>) | ((acc: T, seq: T, index: number) => T | Promise<T>)
   ): Promise<T | undefined> {
-    const iter = this.source[Symbol.asyncIterator]();
+    const iter = this[Symbol.asyncIterator]();
     const first = await iter.next();
-
     if (first.done) return undefined;
-
     let accumulator = first.value;
     let currentIndex = 1;
-
     for await (const seq of { [Symbol.asyncIterator]: () => iter }) {
       const indexToPass =
-        "index" in seq && typeof seq.index === "number" ? seq.index : currentIndex++;
-
+        "index" in seq && Predicate.isNumber(seq.index) ? seq.index : currentIndex++;
       accumulator = await (fn as (acc: T, seq: T, index: number) => T | Promise<T>)(
         accumulator,
         seq,
         indexToPass
       );
     }
-
     return accumulator;
   }
 
@@ -2334,7 +1948,7 @@ export class SeqOps<T extends AbstractSequence> {
    * ```
    */
   async fold<U>(
-    this: SeqOps<T & { index: number }>,
+    this: SeqOps<T & { index: number }, N>,
     fn: (accumulator: U, seq: T, index: number) => U | Promise<U>,
     initialValue: U
   ): Promise<U>;
@@ -2347,18 +1961,15 @@ export class SeqOps<T extends AbstractSequence> {
   ): Promise<U> {
     let accumulator = initialValue;
     let currentIndex = 0;
-
-    for await (const seq of this.source) {
+    for await (const seq of this) {
       const indexToPass =
-        "index" in seq && typeof seq.index === "number" ? seq.index : currentIndex++;
-
+        "index" in seq && Predicate.isNumber(seq.index) ? seq.index : currentIndex++;
       accumulator = await (fn as (accumulator: U, seq: T, index: number) => U | Promise<U>)(
         accumulator,
         seq,
         indexToPass
       );
     }
-
     return accumulator;
   }
 
@@ -2403,17 +2014,17 @@ export class SeqOps<T extends AbstractSequence> {
    * ```
    */
   zipWith<U extends AbstractSequence, V extends AbstractSequence = T>(
-    this: SeqOps<T & { index: number }>,
-    other: SeqOps<U & { index: number }>,
+    this: SeqOps<T & { index: number }, N>,
+    other: SeqOps<U & { index: Position }, true>,
     fn: (a: T, b: U, indexA: number, indexB: number) => V | Promise<V>
   ): SeqOps<V>;
   zipWith<U extends AbstractSequence, V extends AbstractSequence = T>(
-    this: SeqOps<T & { index: number }>,
+    this: SeqOps<T & { index: number }, N>,
     other: SeqOps<U>,
     fn: (a: T, b: U, indexA: number) => V | Promise<V>
   ): SeqOps<V>;
   zipWith<U extends AbstractSequence, V extends AbstractSequence = T>(
-    other: SeqOps<U & { index: number }>,
+    other: SeqOps<U & { index: Position }, true>,
     fn: (a: T, b: U, indexB: number) => V | Promise<V>
   ): SeqOps<V>;
   zipWith<U extends AbstractSequence, V extends AbstractSequence = T>(
@@ -2421,7 +2032,7 @@ export class SeqOps<T extends AbstractSequence> {
     fn: (a: T, b: U) => V | Promise<V>
   ): SeqOps<V>;
   zipWith<U extends AbstractSequence, V extends AbstractSequence = T>(
-    this: SeqOps<T & { index: number }>,
+    this: SeqOps<T & { index: number }, N>,
     other: AsyncIterable<U>,
     fn: (a: T, b: U, indexA: number) => V | Promise<V>
   ): SeqOps<V>;
@@ -2430,55 +2041,14 @@ export class SeqOps<T extends AbstractSequence> {
     fn: (a: T, b: U) => V | Promise<V>
   ): SeqOps<V>;
   zipWith<U extends AbstractSequence, V extends AbstractSequence = T>(
-    other: SeqOps<U> | AsyncIterable<U>,
+    other: AsyncIterable<U>,
     fn:
       | ((a: T, b: U) => V | Promise<V>)
       | ((a: T, b: U, indexA: number) => V | Promise<V>)
       | ((a: T, b: U, indexB: number) => V | Promise<V>)
       | ((a: T, b: U, indexA: number, indexB: number) => V | Promise<V>)
   ): SeqOps<V> {
-    const otherSource = other instanceof SeqOps ? other.source : other;
-
-    async function* zipGenerator(source1: AsyncIterable<T>, source2: AsyncIterable<U>) {
-      const iter1 = source1[Symbol.asyncIterator]();
-      const iter2 = source2[Symbol.asyncIterator]();
-
-      while (true) {
-        const [result1, result2] = await Promise.all([iter1.next(), iter2.next()]);
-
-        if (result1.done || result2.done) break;
-
-        const seq1 = result1.value;
-        const seq2 = result2.value;
-
-        const hasIndexA = "index" in seq1 && typeof seq1.index === "number";
-        const hasIndexB = "index" in seq2 && typeof seq2.index === "number";
-
-        if (hasIndexA && hasIndexB) {
-          yield await (fn as (a: T, b: U, indexA: number, indexB: number) => V | Promise<V>)(
-            seq1,
-            seq2,
-            (seq1 as T & { index: number }).index,
-            (seq2 as U & { index: number }).index
-          );
-        } else if (hasIndexA) {
-          yield await (fn as (a: T, b: U, indexA: number) => V | Promise<V>)(
-            seq1,
-            seq2,
-            (seq1 as T & { index: number }).index
-          );
-        } else if (hasIndexB) {
-          yield await (fn as (a: T, b: U, indexB: number) => V | Promise<V>)(
-            seq1,
-            seq2,
-            (seq2 as U & { index: number }).index
-          );
-        } else {
-          yield await (fn as (a: T, b: U) => V | Promise<V>)(seq1, seq2);
-        }
-      }
-    }
-    return new SeqOps<V>(zipGenerator(this.source, otherSource));
+    return later(() => zipRecords(this, other, fn));
   }
 
   /**
@@ -2532,9 +2102,7 @@ export class SeqOps<T extends AbstractSequence> {
    * fasta.interleave(fastq);  // ❌ Type error - FastaSequence vs FastqSequence
    */
   interleave(other: SeqOps<T> | AsyncIterable<T>, options?: InterleaveOptions): SeqOps<T> {
-    const processor = new InterleaveProcessor<T>();
-    const otherSource = other instanceof SeqOps ? other.source : other;
-    return new SeqOps<T>(processor.process(this.source, otherSource, options));
+    return later(() => new InterleaveProcessor<T>().process(this, other, options));
   }
 
   /**
@@ -2603,41 +2171,36 @@ export class SeqOps<T extends AbstractSequence> {
    * - Average case (partially shuffled): O(k) where k = shuffle distance
    * - Worst case (fully shuffled): O(n) - all reads buffered
    */
-  /**
-   * Convert scalar reads into a checked stream of read pairs.
-   *
-   * Single-stream mode pairs mixed or interleaved reads from this pipeline.
-   * Dual-stream mode requires another SeqOps pipeline rather than an arbitrary
-   * AsyncIterable, so pairing stays inside the fluent SeqOps API boundary.
-   */
   pairs(other: SeqOps<T>, options: KeepPairOptions): MixedPairSeqOps<T>;
   pairs(other: SeqOps<T>, options?: PairOptions): PairSeqOps<T>;
   pairs(other: SeqOps<T>, options: PairOptions | KeepPairOptions): MixedPairSeqOps<T>;
   pairs(options?: PairOptions): PairSeqOps<T>;
   pairs(
-    otherOrOptions?: SeqOps<T> | PairOptions,
+    otherOrOptions?: SeqOps<T> | PairOptions | KeepPairOptions,
     optionsArg?: PairOptions | KeepPairOptions
   ): PairSeqOps<T> | MixedPairSeqOps<T> {
-    const processor = new PairStreamProcessor();
-
     if (otherOrOptions instanceof SeqOps) {
-      if (optionsArg?.onUnpaired === "keep")
+      if (optionsArg?.onUnpaired === "keep") {
         return new MixedPairSeqOps(
-          processor.processKeep(this.source, otherOrOptions.source, optionsArg)
+          bridge(() => new PairStreamProcessor().processKeep(this, otherOrOptions, optionsArg))
         );
+      }
       return new PairSeqOps<T>(
-        processor.process(
-          { mode: "dual", source1: this.source, source2: otherOrOptions.source },
-          optionsArg
+        bridge(() =>
+          new PairStreamProcessor().process(
+            { mode: "dual", source1: this, source2: otherOrOptions },
+            optionsArg
+          )
         )
       );
     }
-
-    if (otherOrOptions && String(Reflect.get(otherOrOptions, "onUnpaired")) === "keep") {
+    if (otherOrOptions?.onUnpaired === "keep") {
       throw new TypeError("onUnpaired: keep requires two inputs");
     }
     return new PairSeqOps<T>(
-      processor.process({ mode: "single", source: this.source }, otherOrOptions)
+      bridge(() =>
+        new PairStreamProcessor().process({ mode: "single", source: this }, otherOrOptions)
+      )
     );
   }
 
@@ -2647,7 +2210,6 @@ export class SeqOps<T extends AbstractSequence> {
     if (otherOrOptions instanceof SeqOps) {
       return this.pairs(otherOrOptions, optionsArg).interleave();
     }
-
     return this.pairs(otherOrOptions).interleave();
   }
 
@@ -2675,7 +2237,6 @@ export class SeqOps<T extends AbstractSequence> {
       const options = splitMergePairsOptions(optionsArg);
       return this.pairs(otherOrOptions, options.pairing).merge(options.merge);
     }
-
     const options = splitMergePairsOptions(otherOrOptions);
     return this.pairs(options.pairing).merge(options.merge);
   }
@@ -2708,47 +2269,23 @@ export class SeqOps<T extends AbstractSequence> {
    * }
    * ```
    */
-
-  // Method overloads for clean IntelliSense
   locate(pattern: string): AsyncIterable<MotifLocation>;
   locate(pattern: RegExp): AsyncIterable<MotifLocation>;
   locate(pattern: string, mismatches: number): AsyncIterable<MotifLocation>;
   locate(pattern: RegExp, mismatches: number): AsyncIterable<MotifLocation>;
   locate(options: LocateOptions): AsyncIterable<MotifLocation>;
-
-  // Implementation handles all overloads
   locate(
     pattern: string | RegExp | LocateOptions,
     mismatches: number = 0
   ): AsyncIterable<MotifLocation> {
-    const processor = new LocateProcessor();
-
-    // Handle overloaded parameters for better DX
     const options: LocateOptions =
-      typeof pattern === "object" && "pattern" in pattern
+      !Predicate.isString(pattern) && "pattern" in pattern
         ? pattern // TypeScript knows this is LocateOptions
         : {
             pattern, // TypeScript knows this is string | RegExp
             allowMismatches: mismatches,
           }; // Simple pattern with optional mismatch count
-
-    return processor.locate(this.source, options);
-  }
-
-  /**
-   * Enable direct iteration over the pipeline
-   *
-   * @returns Async iterator for sequences
-   *
-   * @example
-   * ```typescript
-   * for await (const seq of seqops(sequences).seq({ minLength: 100 })) {
-   *   console.log(seq.id);
-   * }
-   * ```
-   */
-  [Symbol.asyncIterator](): AsyncIterator<T> {
-    return this.source[Symbol.asyncIterator]();
+    return bridge(() => new LocateProcessor().locate(this, options));
   }
 }
 
@@ -2757,25 +2294,14 @@ export class PairSeqOps<T extends AbstractSequence> implements AsyncIterable<Rea
 
   /** Sort FASTQ pairs. Native defaults to external sorting; WASM only sorts in memory. */
   sort(this: PairSeqOps<FastqSequence>, options?: PairSortOptions): PairSeqOps<FastqSequence> {
-    return new PairSeqOps(completePairs(sortPairs(this.source, options)));
+    return new PairSeqOps(bridge(() => completePairs(sortPairs(this.source, options))));
   }
-
   interleave(): SeqOps<T> {
-    async function* interleavePairs(source: AsyncIterable<ReadPair<T>>): AsyncIterable<T> {
-      for await (const pair of source) {
-        yield pair.r1;
-        yield pair.r2;
-      }
-    }
-
-    return new SeqOps<T>(interleavePairs(this.source));
+    return later(() => interleavePairs(this.source));
   }
-
   merge(this: PairSeqOps<FastqSequence>, options?: FastqPairMergeOptions): SeqOps<FastqSequence> {
-    const processor = new MergePairsProcessor();
-    return new SeqOps<FastqSequence>(processor.process(this.source, options));
+    return later(() => new MergePairsProcessor().process(this.source, options));
   }
-
   [Symbol.asyncIterator](): AsyncIterator<ReadPair<T>> {
     return this.source[Symbol.asyncIterator]();
   }
@@ -2792,34 +2318,95 @@ export class MixedPairSeqOps<T extends AbstractSequence> implements AsyncIterabl
     this: MixedPairSeqOps<FastqSequence>,
     options?: PairSortOptions
   ): MixedPairSeqOps<FastqSequence> {
-    return new MixedPairSeqOps(sortPairs(this.source, options));
+    return new MixedPairSeqOps(bridge(() => sortPairs(this.source, options)));
   }
   [Symbol.asyncIterator](): AsyncIterator<PairWithOrphan<T>> {
     return this.source[Symbol.asyncIterator]();
   }
 }
 
-/**
- * Factory function to create SeqOps pipeline
- *
- * Convenient function to start a sequence processing pipeline.
- *
- * @param sequences - Input sequences
- * @returns New SeqOps instance
- *
- * @example
- * ```typescript
- * const result = await seqops(sequences)
- *   .seq({ minLength: 100 })
- *   .subseq({ region: "1:500" })
- *   .writeFasta('output.fasta');
- * ```
- */
-export function seqops<T extends AbstractSequence>(sequences: AsyncIterable<T>): SeqOps<T> {
-  return new SeqOps<T>(sequences);
+// These temporary iterator crossings forward an existing numeric index, not
+// a new callback position. Each traversal opens its own generator.
+const hasIndex = Schema.is(Schema.Struct({ index: Schema.Number }));
+
+async function* take<T>(source: AsyncIterable<T>, n: number) {
+  let count = 0;
+  for await (const record of source) {
+    if (count >= n) break;
+    yield record;
+    count++;
+  }
 }
 
-// Export processors for advanced usage
+async function* compareInMemory<T>(source: AsyncIterable<T>, compare: (a: T, b: T) => number) {
+  const records: T[] = [];
+  for await (const record of source) records.push(record);
+  yield* records.sort(compare);
+}
+
+async function* fastaRecords(
+  source: AsyncIterable<AbstractSequence>
+): AsyncIterable<FastaSequence> {
+  for await (const { id, sequence, length, description } of source) {
+    yield Predicate.isUndefined(description)
+      ? { format: "fasta", id, sequence, length }
+      : { format: "fasta", id, sequence, length, description };
+  }
+}
+
+async function* tapRecords<T>(
+  source: AsyncIterable<T>,
+  fn: (record: T, ...indices: number[]) => void | Promise<void>
+) {
+  for await (const record of source) {
+    if (hasIndex(record)) await fn(record, record.index);
+    else await fn(record);
+    yield record;
+  }
+}
+
+async function* expandRecords<T, U>(
+  source: AsyncIterable<T>,
+  fn: (record: T, ...indices: number[]) => U[] | AsyncIterable<U> | Promise<U[]>
+) {
+  for await (const record of source) {
+    const result = hasIndex(record) ? await fn(record, record.index) : await fn(record);
+    yield* result;
+  }
+}
+
+async function* zipRecords<T, U, V>(
+  left: AsyncIterable<T>,
+  right: AsyncIterable<U>,
+  fn: (a: T, b: U, ...indices: number[]) => V | Promise<V>
+) {
+  const first = left[Symbol.asyncIterator]();
+  const second = right[Symbol.asyncIterator]();
+  while (true) {
+    const [a, b] = await Promise.all([first.next(), second.next()]);
+    if (a.done || b.done) return;
+    const x = a.value;
+    const y = b.value;
+    if (hasIndex(x)) {
+      yield hasIndex(y) ? await fn(x, y, x.index, y.index) : await fn(x, y, x.index);
+    } else {
+      yield hasIndex(y) ? await fn(x, y, y.index) : await fn(x, y);
+    }
+  }
+}
+
+async function* interleavePairs<T extends AbstractSequence>(source: AsyncIterable<ReadPair<T>>) {
+  for await (const pair of source) {
+    yield pair.r1;
+    yield pair.r2;
+  }
+}
+
+/** Start a new pipeline over an async input. Re-entry keeps records but resets the numbering policy. */
+export function seqops<T extends AbstractSequence>(sequences: AsyncIterable<T>): SeqOps<T> {
+  return SeqOps[enter](sequences);
+}
+
 export { AmpliconProcessor } from "./amplicon";
 export { ConcatProcessor } from "./concat";
 export { ConvertProcessor, type Fa2FqOptions, fa2fq, fq2fa } from "./convert";
@@ -2846,13 +2433,10 @@ export {
   PairStreamProcessor,
 } from "./pair-stream";
 export type { PairSortOptions } from "@genotype-ts/core/backend/types";
-// Export split-specific types
 export { SplitProcessor, type SplitResult, type SplitSummary } from "./split";
-// Re-export types and classes for convenience
 export { type SequenceStats, SequenceStatsCalculator, type StatsOptions } from "./stats";
 export { SubseqExtractor, type SubseqOptions } from "./subseq";
 export { TranslateProcessor } from "./translate";
-// Export new semantic API types
 export type {
   AlignmentFilterOptions,
   AlignmentTransformOptions,
@@ -2878,3 +2462,6 @@ export type {
 export { KmerSet, SequenceSet } from "./types";
 export { type UniqueOptions, UniqueProcessor } from "./unique";
 export { WindowsProcessor } from "./windows";
+
+export type { Changed } from "../internal/transform";
+export type { Position as InputPosition } from "../internal/enumerate";

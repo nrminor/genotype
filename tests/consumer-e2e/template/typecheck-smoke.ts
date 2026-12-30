@@ -93,3 +93,12 @@ const badStats: typeof FastqSequenceSchema.Encoded = {
   stats: { length: 2, gcContent: undefined },
 };
 void badStats;
+
+// @ts-expect-error keep the underlying error decoder internal
+import type { BackendError as Private } from "@genotype-ts/core/internal/backend-errors";
+// @ts-expect-error no per-namespace entry point
+import type { ReadOptions as PrivateRead } from "@genotype-ts/core/effect/fastq";
+// @ts-expect-error no second transform via wildcard
+import * as OldTransform from "@genotype-ts/core/operations/transform";
+const accepts = (_bad: Private, _read: PrivateRead) => OldTransform;
+void accepts;

@@ -6,8 +6,9 @@
   </head>
   <body>
     <script type="module">
-      import { Predicate, Schema } from "effect";
-      import { BackendService, backendRuntime, FastaParser, FastqParser, FastqWriter, seqops } from "@genotype-ts/core";
+      import { Effect, Predicate, Schema } from "effect";
+      import { Backend, Fastq, SeqOps } from "@genotype-ts/core/effect";
+      import { Alignment, AlignmentParser, BackendService, backendRuntime, FastaParser, FastqParser, FastqWriter, seqops } from "@genotype-ts/core";
       import { BackendUnavailableError, WasmInitializationError, createFastqSequenceSorter } from "@genotype-ts/core/backend";
 
       const encode = new TextEncoder();
@@ -34,6 +35,29 @@
         ];
         const parser = new FastqParser();
         const writer = new FastqWriter();
+        const line = "@q\nAACG\n+\n!I#J\n";
+        const reverse = { reverseComplement: true };
+        const ordinary = seqops(parser.parseString(line)).enumerate().transform(reverse);
+        const web = new ReadableStream({
+          start(controller) {
+            controller.enqueue(encode.encode(line));
+            controller.close();
+          },
+        });
+        const typed = Fastq.readStream(web).pipe(
+          SeqOps.transform(reverse),
+          Fastq.toBytes(),
+          Effect.provide(Backend.layer)
+        );
+        const sam = "@SQ\tSN:ref\tLN:200\nq\t0\tref\t10\t60\t4M\t*\t0\t0\tAACG\t!I#J\n";
+        const detached = seqops(new AlignmentParser().parseString(sam))
+          .map(Alignment.unmap)
+          .transform(reverse);
+        const reversed = [
+          decode.decode(await writer.toBytes(ordinary)),
+          decode.decode(await Effect.runPromise(typed)),
+          decode.decode(await writer.toBytes(detached)),
+        ];
         const encoded = await writer.toBytes(parser.parseString("@test\nA\n+\n!\n"));
         let pulled = false;
         async function* source() { pulled = true; }
@@ -103,7 +127,7 @@
         const right = seqops(new FastqParser().parseString("@a\nA\n+\n!\n@p/2\nG\n+\n!\n"));
         const pairs = [];
         for await (const pair of left.pairs(right, { onUnpaired: "keep" }).sort()) pairs.push([pair.id, pair.r1?.id ?? null, pair.r2?.id ?? null]);
-        window.smoke = { kind, rows, retained, cleanup, pairs, text: decode.decode(encoded), unavailable, pulled };
+        window.smoke = { kind, reversed, rows, retained, cleanup, pairs, text: decode.decode(encoded), unavailable, pulled };
       } catch (error) {
         window.smoke = { error: String(error), initializationFailed: Schema.is(WasmInitializationError)(error) };
       }

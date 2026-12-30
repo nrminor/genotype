@@ -1,7 +1,7 @@
 import type * as BackendService from "@genotype-ts/core/backend/service";
 import { beforeEach, expect, test, vi } from "vitest";
 import { createFastqRecord } from "@genotype-ts/core/constructors";
-import { SeqOps } from "@genotype-ts/core/operations";
+import { SeqOps, seqops } from "@genotype-ts/core/operations";
 
 const mocks = vi.hoisted(() => ({ create: vi.fn() }));
 vi.mock("@genotype-ts/core/backend/service", async (original) => {
@@ -100,7 +100,7 @@ test("closes an allocated sorter after an input failure without flushing leftove
     for (let i = 0; i < 8193; i++) yield { ...read(), id: String(i) };
   };
   await expect(
-    collect(new SeqOps(left()).pairs(new SeqOps(right()), { onUnpaired: "keep" }).sort())
+    collect(seqops(left()).pairs(seqops(right()), { onUnpaired: "keep" }).sort())
   ).rejects.toThrow("input failure");
   expect(handle.pushBatch).toHaveBeenCalledOnce();
   expect(handle.finishInput).not.toHaveBeenCalled();

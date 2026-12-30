@@ -858,7 +858,7 @@ describe("SeqOps split integration", () => {
   ])("rejects $name in writeFastq and all quality-aware split modes", async ({ input }) => {
     const file = join(tempDir, "bad.fastq");
     // @ts-expect-error The ordinary writer must also reject malformed JavaScript inputs.
-    const write = seqops(createSource([input])).writeFastq(file, " ");
+    const write = seqops(createSource([input])).writeFastq(file);
     await expect(write).rejects.toBeInstanceOf(Schema.SchemaError);
     expect(readFileSync(file, "utf-8")).toBe("");
 

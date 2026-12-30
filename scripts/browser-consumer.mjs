@@ -26,6 +26,7 @@ try {
     const result = await page.evaluate(() => window.smoke);
     assert.equal(result.error, undefined);
     assert.equal(result.text, "@test\nA\n+\n!\n");
+    assert.deepEqual(result.reversed, Array(3).fill("@q\nCGTT\n+\nJ#I!\n"));
     assert.equal(result.unavailable, true);
     assert.equal(result.pulled, false);
     assert.deepEqual(result.pairs, [

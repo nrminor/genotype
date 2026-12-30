@@ -1,5 +1,5 @@
 /**
- * Tests for TransformProcessor
+ * Tests for Built-in transformations
  *
  * Tests the semantic transform() method that modifies sequence content.
  */
@@ -7,13 +7,11 @@
 import { describe, expect, test } from "vitest";
 import "../../matchers";
 import { createFastaRecord } from "../../../src/constructors";
-import { TransformProcessor } from "../../../src/operations/transform";
+import { seqops, SeqOps } from "../../../src/operations/index";
 import type { TransformOptions } from "../../../src/operations/types";
 import type { AbstractSequence } from "../../../src/types";
 
-describe("TransformProcessor", () => {
-  const processor = new TransformProcessor();
-
+describe("Built-in transformations", () => {
   // Helper to create test sequence
   function createSequence(sequence: string): AbstractSequence {
     return createFastaRecord({ id: "test", sequence });
@@ -26,7 +24,7 @@ describe("TransformProcessor", () => {
       yield input;
     };
 
-    for await (const result of processor.process(source(), options)) {
+    for await (const result of seqops(source()).transform(options)) {
       return result.sequence.toString();
     }
 
@@ -114,23 +112,13 @@ describe("TransformProcessor", () => {
     });
   });
 
-  describe("custom transformations", () => {
-    test("applies custom transformation", async () => {
-      const result = await processOne("ATCG", {
-        custom: (seq: string) => seq.split("").reverse().join(""),
-      });
-      expect(result).toBe("GCTA");
-    });
-
-    test("custom transformation runs after other operations", async () => {
-      const result = await processOne("ATCG", {
-        upperCase: true,
-        custom: (seq: string) => seq.replace(/[AT]/g, "N"),
-      });
-      expect(result).toBe("NNCG");
-    });
+  test("explicit mapping replaces custom", async () => {
+    const result = await SeqOps.from([createSequence("atcg")])
+      .transform({ upperCase: true })
+      .map((r) => createSequence(r.sequence.toString().replace(/[AT]/g, "N")))
+      .collect();
+    expect(result[0]!.sequence).toEqualSequence("NNCG");
   });
-
   describe("operation order", () => {
     test("applies operations in correct order", async () => {
       // Order should be: reverseComplement -> toRNA -> upperCase
@@ -152,7 +140,7 @@ describe("TransformProcessor", () => {
         yield input;
       };
 
-      for await (const result of processor.process(source(), {})) {
+      for await (const result of seqops(source()).transform({})) {
         expect(result).toBe(input); // Same reference
       }
     });
@@ -163,7 +151,7 @@ describe("TransformProcessor", () => {
         yield input;
       };
 
-      for await (const result of processor.process(source(), {
+      for await (const result of seqops(source()).transform({
         upperCase: true,
       })) {
         expect(result).not.toBe(input); // Different reference

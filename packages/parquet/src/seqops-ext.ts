@@ -1,3 +1,4 @@
+import "./tabular-ext";
 /**
  * SeqOps extension methods for Parquet operations
  *
@@ -6,7 +7,7 @@
  * available on SeqOps.
  */
 
-import { SeqOps } from "@genotype-ts/core/seqops";
+import { SeqOps, seqops } from "@genotype-ts/core/seqops";
 import { convertRecordToSequence } from "@genotype-ts/core/constructors";
 import { FastqSequenceSchema, type AbstractSequence } from "@genotype-ts/core/types";
 import { Match, Predicate, Schema } from "effect";
@@ -81,7 +82,13 @@ function rowToSequence(row: ParquetRow, options?: ParquetSequenceReadOptions): A
 }
 
 declare module "@genotype-ts/core/seqops" {
-  interface SeqOps<T extends AbstractSequence> {
+  namespace SeqOps {
+    function fromParquet(
+      path: string,
+      options?: ParquetSequenceReadOptions
+    ): SeqOps<AbstractSequence>;
+  }
+  interface SeqOps<T, N> {
     writeParquet(
       path: string,
       options?: ParquetWriteOptions & { signal?: AbortSignal }
@@ -100,7 +107,7 @@ export function fromParquet(
   path: string,
   options?: ParquetSequenceReadOptions
 ): SeqOps<AbstractSequence> {
-  async function* parquetSequences(): AsyncIterable<AbstractSequence> {
+  async function* parquetSequences(): AsyncGenerator<AbstractSequence> {
     const { signal, format, qualityEncoding, ...readOptions } = options ?? {};
     for await (const row of readParquet(path, { ...readOptions, ...(signal && { signal }) })) {
       yield rowToSequence(row, {
@@ -110,10 +117,10 @@ export function fromParquet(
     }
   }
 
-  return new SeqOps(parquetSequences());
+  return seqops({ [Symbol.asyncIterator]: parquetSequences });
 }
 
-(SeqOps as unknown as Record<string, unknown>).fromParquet = fromParquet;
+SeqOps.fromParquet = fromParquet;
 
 /**
  * Instance method: write sequences to a Parquet file via toTabular().

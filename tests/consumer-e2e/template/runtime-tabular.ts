@@ -43,7 +43,7 @@ assert.equal("FastqRecordSchema" in root, false);
 assert.equal("FastqRecordSchema" in constructors, false);
 const require = createRequire(import.meta.url);
 assert.throws(() => require.resolve("@genotype-ts/core/internal/genotype-string"), {
-  code: "ERR_PACKAGE_PATH_NOT_EXPORTED",
+  code: process.versions.bun ? "MODULE_NOT_FOUND" : "ERR_PACKAGE_PATH_NOT_EXPORTED",
 });
 
 const buffer = Buffer.from("aC");

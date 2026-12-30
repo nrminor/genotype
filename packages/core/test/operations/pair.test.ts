@@ -16,7 +16,7 @@ import { describe, expect, test } from "vitest";
 import "../matchers";
 import { createFastaRecord, createFastqRecord } from "@genotype-ts/core/constructors";
 import { MemoryError, PairSyncError } from "@genotype-ts/core/errors";
-import { SeqOps } from "@genotype-ts/core/operations";
+import { seqops } from "@genotype-ts/core/operations";
 import { PairProcessor } from "@genotype-ts/core/operations/pair";
 import type { FastaSequence, FastqSequence } from "@genotype-ts/core/types";
 
@@ -335,8 +335,8 @@ describe("SeqOps.interleavePairs() integration", () => {
         createFastq("read2/2", "GGGG", "IIII"),
       ];
 
-      const r1 = new SeqOps(toAsyncIterable(r1Data));
-      const r2 = new SeqOps(toAsyncIterable(r2Data));
+      const r1 = seqops(toAsyncIterable(r1Data));
+      const r2 = seqops(toAsyncIterable(r2Data));
 
       const results = await collectAsync(r1.interleavePairs(r2));
 
@@ -351,8 +351,8 @@ describe("SeqOps.interleavePairs() integration", () => {
       const r1Data = [createFastq("read1/1", "AAAA", "IIII")];
       const r2Iterable = toAsyncIterable([createFastq("read1/2", "TTTT", "IIII")]);
 
-      const r1 = new SeqOps(toAsyncIterable(r1Data));
-      const results = await collectAsync(r1.interleavePairs(new SeqOps(r2Iterable)));
+      const r1 = seqops(toAsyncIterable(r1Data));
+      const results = await collectAsync(r1.interleavePairs(seqops(r2Iterable)));
 
       expect(results).toHaveLength(2);
       expect(results[0]!.id).toBe("read1/1");
@@ -367,7 +367,7 @@ describe("SeqOps.interleavePairs() integration", () => {
         createFastq("read1/1", "AAAA", "IIII"),
       ];
 
-      const seqOps = new SeqOps(toAsyncIterable(mixed));
+      const seqOps = seqops(toAsyncIterable(mixed));
       const results = await collectAsync(seqOps.interleavePairs());
 
       expect(results).toHaveLength(2);
@@ -387,8 +387,8 @@ describe("SeqOps.interleavePairs() integration", () => {
         createFastq("read2/2", "GGGG", "IIII"),
       ];
 
-      const r1 = new SeqOps(toAsyncIterable(r1Data));
-      const r2 = new SeqOps(toAsyncIterable(r2Data));
+      const r1 = seqops(toAsyncIterable(r1Data));
+      const r2 = seqops(toAsyncIterable(r2Data));
 
       const results = await collectAsync(
         r1.interleavePairs(r2).filter((seq) => seq.sequence.includes("A"))
@@ -404,8 +404,8 @@ describe("SeqOps.interleavePairs() integration", () => {
       const r1Data: FastqSequence[] = [createFastq("read1/1", "AAAA", "IIII")];
       const r2Data: FastqSequence[] = [createFastq("read1/2", "TTTT", "IIII")];
 
-      const r1 = new SeqOps<FastqSequence>(toAsyncIterable(r1Data));
-      const r2 = new SeqOps<FastqSequence>(toAsyncIterable(r2Data));
+      const r1 = seqops<FastqSequence>(toAsyncIterable(r1Data));
+      const r2 = seqops<FastqSequence>(toAsyncIterable(r2Data));
 
       const results = await collectAsync(r1.interleavePairs(r2));
 
@@ -423,8 +423,8 @@ describe("SeqOps.interleavePairs() integration", () => {
       const r1Data: FastaSequence[] = [createFasta("read1/1", "AAAA")];
       const r2Data: FastaSequence[] = [createFasta("read1/2", "TTTT")];
 
-      const r1 = new SeqOps<FastaSequence>(toAsyncIterable(r1Data));
-      const r2 = new SeqOps<FastaSequence>(toAsyncIterable(r2Data));
+      const r1 = seqops<FastaSequence>(toAsyncIterable(r1Data));
+      const r2 = seqops<FastaSequence>(toAsyncIterable(r2Data));
 
       const results = await collectAsync(r1.interleavePairs(r2));
 
@@ -440,7 +440,7 @@ describe("SeqOps.interleavePairs() integration", () => {
         createFastq("read1/2", "TTTT", "IIII"),
       ];
 
-      const seqOps = new SeqOps<FastqSequence>(toAsyncIterable(fastqData));
+      const seqOps = seqops<FastqSequence>(toAsyncIterable(fastqData));
       const results = await collectAsync(seqOps.interleavePairs());
 
       const fastqResult = results[0] as FastqSequence;
@@ -462,11 +462,11 @@ describe("SeqOps.interleavePairs() integration", () => {
       ];
 
       const paired = await collectAsync(
-        new SeqOps(toAsyncIterable(r1Data)).interleavePairs(new SeqOps(toAsyncIterable(r2Data)))
+        seqops(toAsyncIterable(r1Data)).interleavePairs(seqops(toAsyncIterable(r2Data)))
       );
 
       const interleaved = await collectAsync(
-        new SeqOps(toAsyncIterable(r1Data)).interleave(new SeqOps(toAsyncIterable(r2Data)))
+        seqops(toAsyncIterable(r1Data)).interleave(seqops(toAsyncIterable(r2Data)))
       );
 
       expect(paired).toHaveLength(4);
@@ -488,8 +488,8 @@ describe("SeqOps.interleavePairs() integration", () => {
       ];
 
       const results = await collectAsync(
-        new SeqOps(toAsyncIterable(r1Data))
-          .interleavePairs(new SeqOps(toAsyncIterable(r2Data)))
+        seqops(toAsyncIterable(r1Data))
+          .interleavePairs(seqops(toAsyncIterable(r2Data)))
           .filter((seq) => !seq.quality.includes("#"))
       );
 
@@ -507,8 +507,8 @@ describe("SeqOps.interleavePairs() integration", () => {
         r2Data.push(createFastq(`read${i}/2`, "TTTT", "IIII"));
       }
 
-      const r1 = new SeqOps(toAsyncIterable(r1Data));
-      const r2 = new SeqOps(toAsyncIterable(r2Data));
+      const r1 = seqops(toAsyncIterable(r1Data));
+      const r2 = seqops(toAsyncIterable(r2Data));
 
       const results = await collectAsync(r1.interleavePairs(r2));
 
@@ -522,8 +522,8 @@ describe("SeqOps.interleavePairs() integration", () => {
 
   describe("edge cases", () => {
     test("handles empty streams", async () => {
-      const r1 = new SeqOps(toAsyncIterable([]));
-      const r2 = new SeqOps(toAsyncIterable([]));
+      const r1 = seqops(toAsyncIterable([]));
+      const r2 = seqops(toAsyncIterable([]));
 
       const results = await collectAsync(r1.interleavePairs(r2));
 
@@ -534,8 +534,8 @@ describe("SeqOps.interleavePairs() integration", () => {
       const r1Data = [createFastq("read1/1", "AAAA", "IIII")];
       const r2Data = [createFastq("read1/2", "TTTT", "IIII")];
 
-      const r1 = new SeqOps(toAsyncIterable(r1Data));
-      const r2 = new SeqOps(toAsyncIterable(r2Data));
+      const r1 = seqops(toAsyncIterable(r1Data));
+      const r2 = seqops(toAsyncIterable(r2Data));
 
       const results = await collectAsync(r1.interleavePairs(r2));
 
@@ -554,8 +554,8 @@ describe("SeqOps.interleavePairs() integration", () => {
         createFastq("readD/2", "GGGG", "IIII"),
       ];
 
-      const r1 = new SeqOps(toAsyncIterable(r1Data));
-      const r2 = new SeqOps(toAsyncIterable(r2Data));
+      const r1 = seqops(toAsyncIterable(r1Data));
+      const r2 = seqops(toAsyncIterable(r2Data));
 
       const results = await collectAsync(r1.interleavePairs(r2, { onUnpaired: "skip" }));
 
@@ -567,8 +567,8 @@ describe("SeqOps.interleavePairs() integration", () => {
       const r1Data = [createFastq("readA", "AAAA", "IIII")];
       const r2Data = [createFastq("readA", "TTTT", "IIII")];
 
-      const r1 = new SeqOps(toAsyncIterable(r1Data));
-      const r2 = new SeqOps(toAsyncIterable(r2Data));
+      const r1 = seqops(toAsyncIterable(r1Data));
+      const r2 = seqops(toAsyncIterable(r2Data));
 
       const results = await collectAsync(
         r1.interleavePairs(r2, { extractPairId: extractNoSuffix })
@@ -586,8 +586,8 @@ describe("SeqOps.interleavePairs() integration", () => {
         createFastq("read2/2", "GGGG", "IIII"),
       ];
 
-      const r1 = new SeqOps(toAsyncIterable(r1Data));
-      const r2 = new SeqOps(toAsyncIterable(r2Data));
+      const r1 = seqops(toAsyncIterable(r1Data));
+      const r2 = seqops(toAsyncIterable(r2Data));
 
       const results = await collectAsync(r1.interleavePairs(r2, { onUnpaired: "skip" }));
 
@@ -600,8 +600,8 @@ describe("SeqOps.interleavePairs() integration", () => {
       const r1Data = [createFastq("read1/1", "AAAA", "IIII")];
       const r2Data = [createFastq("read2/2", "TTTT", "IIII")];
 
-      const r1 = new SeqOps(toAsyncIterable(r1Data));
-      const r2 = new SeqOps(toAsyncIterable(r2Data));
+      const r1 = seqops(toAsyncIterable(r1Data));
+      const r2 = seqops(toAsyncIterable(r2Data));
 
       await expect(
         (async () => {
@@ -614,8 +614,8 @@ describe("SeqOps.interleavePairs() integration", () => {
       const r1Data = [createFastq("read1/1", "AAAA", "IIII")];
       const r2Data = [createFastq("read2/2", "TTTT", "IIII")];
 
-      const r1 = new SeqOps(toAsyncIterable(r1Data));
-      const r2 = new SeqOps(toAsyncIterable(r2Data));
+      const r1 = seqops(toAsyncIterable(r1Data));
+      const r2 = seqops(toAsyncIterable(r2Data));
 
       await expect(
         (async () => {
@@ -628,8 +628,8 @@ describe("SeqOps.interleavePairs() integration", () => {
       const r1Data = [createFastq("read1/1", "AAAA", "IIII")];
       const r2Data = [createFastq("read1/2", "TTTT", "IIII")];
 
-      const r1 = new SeqOps(toAsyncIterable(r1Data));
-      const r2 = new SeqOps(toAsyncIterable(r2Data));
+      const r1 = seqops(toAsyncIterable(r1Data));
+      const r2 = seqops(toAsyncIterable(r2Data));
 
       const results = await collectAsync(r1.interleavePairs(r2, { onUnpaired: "warn" as const }));
 

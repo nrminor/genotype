@@ -2,9 +2,8 @@
  * QualityProcessor - FASTQ quality score operations
  *
  * This processor implements quality-based filtering, trimming, and
- * binning for FASTQ sequences. The type system guarantees that only
- * FASTQ sequences reach the processor (via the SeqOps.quality()
- * constraint).
+ * binning for scored sequences. A raw alignment may be missing QUAL;
+ * require it only when the requested operation needs it.
  *
  * All three operations delegate to native SIMD kernels in batches:
  * trim positions via `qualityTrimBatch`, average quality scores via
@@ -12,6 +11,10 @@
  * no operations are requested, sequences pass through unchanged.
  */
 
+import { Result } from "effect";
+import type { AlignmentRecord } from "../internal/alignment-record";
+import { invalidSequence } from "../internal/sequence-fields";
+import { requireAlignmentScores } from "../internal/quality-checks";
 import { withQuality, withSequence } from "@genotype-ts/core/constructors";
 import {
   qualityAvgBatch,
@@ -88,10 +91,14 @@ export class QualityProcessor implements Processor<QualityOptions> {
    * @param options - Quality options
    * @yields Sequences after quality filtering/trimming/binning
    */
-  async *process<T extends AbstractSequence & QualityScoreBearing>(
+  process<T extends (AbstractSequence & QualityScoreBearing) | AlignmentRecord>(
     source: AsyncIterable<T>,
     options: QualityOptions
-  ): AsyncIterable<T> {
+  ): AsyncIterable<T>;
+  async *process(
+    source: AsyncIterable<(AbstractSequence & QualityScoreBearing) | AlignmentRecord>,
+    options: QualityOptions
+  ): AsyncIterable<AbstractSequence> {
     const needsTrim = options.trim === true;
     const needsAvgQuality = options.minScore !== undefined || options.maxScore !== undefined;
     const needsBinning = "bins" in options;
@@ -110,21 +117,25 @@ export class QualityProcessor implements Processor<QualityOptions> {
       binParams = binStrategyToAscii(strategy);
     }
 
-    let batch: T[] = [];
+    let batch: (AbstractSequence & QualityScoreBearing)[] = [];
     let batchBytes = 0;
 
     for await (const seq of source) {
+      if (seq.quality === undefined)
+        return Result.getOrThrow(invalidSequence(`${seq.id}: QUAL is unavailable`));
+      if (needsTrim || seq.quality.length === 0 || seq.quality.length !== seq.length)
+        requireAlignmentScores(seq, needsTrim);
       batch.push(seq);
       batchBytes += seq.quality.length;
       if (batchBytes >= BATCH_BYTE_BUDGET) {
-        yield* flushQualityBatch<T>(batch, options, encoding, binParams);
+        yield* flushQualityBatch(batch, options, encoding, binParams);
         batch = [];
         batchBytes = 0;
       }
     }
 
     if (batch.length > 0) {
-      yield* flushQualityBatch<T>(batch, options, encoding, binParams);
+      yield* flushQualityBatch(batch, options, encoding, binParams);
     }
   }
 }
@@ -433,6 +444,7 @@ export async function* binQuality(
       return "quality" in s && s.quality !== undefined;
     };
 
+    requireAlignmentScores(seq);
     if (!hasQuality(seq)) {
       yield seq;
       continue;

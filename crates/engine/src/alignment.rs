@@ -36,6 +36,7 @@ pub struct AlignmentBatch {
     pub sequence_data: Vec<u8>,
     pub sequence_offsets: Vec<u32>,
 
+    /// Phred+33 bytes. Equal adjacent offsets mean QUAL was unavailable.
     pub quality_data: Vec<u8>,
     pub quality_offsets: Vec<u32>,
 
@@ -223,9 +224,8 @@ impl AlignmentReader {
             seq_offsets.push(seq_bytes.len() as u32);
 
             let qual_scores: &[u8] = record.quality_scores().as_ref();
-            if qual_scores.is_empty() || qual_scores.iter().all(|&s| s == 255) {
-                qual_bytes.extend(std::iter::repeat_n(b'*', seq.len()));
-            } else {
+            // Missing QUAL occupies zero bytes; '*' is a real encoded score.
+            if !qual_scores.iter().all(|&s| s == 255) {
                 for &score in qual_scores {
                     qual_bytes.push(score.saturating_add(33));
                 }
@@ -395,4 +395,23 @@ fn resolve_reference_names(header: &sam::Header) -> Vec<String> {
         .iter()
         .map(|(name, _)| name.to_string())
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::AlignmentReader;
+
+    #[test]
+    fn missing_quality_does_not_occupy_a_measured_segment() -> Result<(), crate::EngineError> {
+        let sam = b"@SQ\tSN:ref\tLN:100\n\
+            a\t0\tref\t1\t30\t2M\t*\t0\t0\tAC\t!!\n\
+            b\t0\tref\t2\t30\t2M\t*\t0\t0\tGT\t*\n\
+            c\t0\tref\t3\t30\t2M\t*\t0\t0\tCA\t**\n";
+        let mut reader = AlignmentReader::open_from_bytes(sam.to_vec())?;
+        let batch = reader.read_batch(3)?.expect("three alignment records");
+        assert_eq!(batch.sequence_offsets, [0, 2, 4, 6]);
+        assert_eq!(batch.quality_offsets, [0, 2, 2, 4]);
+        assert_eq!(batch.quality_data, b"!!**");
+        Ok(())
+    }
 }

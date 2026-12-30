@@ -47,9 +47,9 @@ describe("SeqOps", () => {
   }
 
   describe("constructor and factory", () => {
-    test("creates SeqOps instance with constructor", () => {
+    test("creates SeqOps from an async iterable", () => {
       const sequences = toAsync([createSequence("seq1", "ATCG")]);
-      const ops = new SeqOps(sequences);
+      const ops = seqops(sequences);
       expect(ops).toBeInstanceOf(SeqOps);
     });
 
@@ -418,7 +418,7 @@ describe("SeqOps", () => {
   });
 
   describe("writeFastq method", () => {
-    test("preserves existing alignment and empty quality bytes with an invalid unused default", async () => {
+    test("preserves existing alignment and empty quality bytes with a valid unused default", async () => {
       const scored = {
         ...createFastqRecord({
           id: "read",
@@ -434,7 +434,7 @@ describe("SeqOps", () => {
       try {
         await seqops(
           toAsync([{ ...scored, format: "bam" }, { ...scored, format: "sam" }, empty])
-        ).writeFastq(tempFile, " ");
+        ).writeFastq(tempFile, { defaultQuality: "!" });
         expect(await fs.readFile(tempFile, "utf-8")).toBe(
           "@read alignment description\nAC\n+\n;h\n".repeat(2) + "@empty\n\n+\n\n"
         );
@@ -456,12 +456,15 @@ describe("SeqOps", () => {
       }
     });
 
-    test("does not rescan existing quality and ignores an unused default pattern", async () => {
+    test("does not rescan existing quality and validates even an unused pattern", async () => {
       const record = createFastq("read", "AC", "II");
       const scan = vi.spyOn(record.quality, "charCodeAt");
       const tempFile = join(tmpdir(), `test-existing-quality-${Date.now()}.fastq`);
       try {
-        await seqops(toAsync([record])).writeFastq(tempFile, " ");
+        await seqops(toAsync([record])).writeFastq(tempFile, { defaultQuality: "!" });
+        await expect(
+          seqops(toAsync([record])).writeFastq(tempFile, { defaultQuality: " " })
+        ).rejects.toBeInstanceOf(Schema.SchemaError);
         expect(scan).not.toHaveBeenCalled();
       } finally {
         scan.mockRestore();
@@ -469,13 +472,20 @@ describe("SeqOps", () => {
       }
     });
 
-    test("rejects invalid generated patterns and accepts empty patterns for empty sequences", async () => {
+    test("rejects invalid generated patterns and requires valid patterns even for empty sequences", async () => {
       const tempFile = join(tmpdir(), `test-quality-pattern-${Date.now()}.fastq`);
       try {
         await expect(
-          seqops(toAsync([createSequence("read", "AC")])).writeFastq(tempFile, "I ")
+          seqops(toAsync([createSequence("read", "AC")])).writeFastq(tempFile, {
+            defaultQuality: "I ",
+          })
         ).rejects.toBeInstanceOf(Schema.SchemaError);
-        await seqops(toAsync([createSequence("empty", "")])).writeFastq(tempFile, "");
+        await expect(
+          seqops(toAsync([createSequence("empty", "")])).writeFastq(tempFile, {
+            defaultQuality: "",
+          })
+        ).rejects.toBeInstanceOf(Schema.SchemaError);
+        await seqops(toAsync([createSequence("empty", "")])).writeFastq(tempFile);
         expect(await fs.readFile(tempFile, "utf-8")).toBe("@empty\n\n+\n\n");
       } finally {
         await fs.unlink(tempFile);
@@ -486,7 +496,7 @@ describe("SeqOps", () => {
       const record = { ...createSequence("source", "ACGTA"), id: "", length: 9 };
       const tempFile = join(tmpdir(), `test-omitted-${Date.now()}.fastq`);
       try {
-        await seqops(toAsync([record])).writeFastq(tempFile, "IJ");
+        await seqops(toAsync([record])).writeFastq(tempFile, { defaultQuality: "IJ" });
         expect(await fs.readFile(tempFile, "utf-8")).toBe("@\nACGTA\n+\nIJIJI\n");
       } finally {
         await fs.unlink(tempFile);
@@ -514,7 +524,7 @@ describe("SeqOps", () => {
 
       const tempFile = join(tmpdir(), `test-${Date.now()}.fastq`);
 
-      await seqops(toAsync(sequences)).writeFastq(tempFile, "I");
+      await seqops(toAsync(sequences)).writeFastq(tempFile, { defaultQuality: "I" });
 
       const content = await fs.readFile(tempFile, "utf-8");
       expect(content).toContain("@seq1");
@@ -627,12 +637,11 @@ describe("SeqOps", () => {
       expect(results[0]?.id).toBe("sample1_read1");
     });
 
-    test("transforms with async function", async () => {
+    test("transforms with synchronous function", async () => {
       const sequences = [createSequence("seq1", "ATCG"), createSequence("seq2", "GGGG")];
 
       const results = await seqops(toAsync(sequences))
-        .map(async (seq) => {
-          await new Promise((resolve) => setTimeout(resolve, 1));
+        .map((seq) => {
           return { ...seq, description: "processed" };
         })
         .collect();
@@ -1690,13 +1699,12 @@ describe("SeqOps", () => {
       expect(results[1]?.index).toBe(1);
     });
 
-    test("works with async map and index", async () => {
+    test("works with sync map and index", async () => {
       const sequences = [createSequence("seq1", "ATCG"), createSequence("seq2", "GGGG")];
 
       const results = await seqops(toAsync(sequences))
         .enumerate()
-        .map(async (seq, idx) => {
-          await new Promise((resolve) => setTimeout(resolve, 1));
+        .map((seq, idx) => {
           return { ...seq, description: `async_${idx}` };
         })
         .collect();

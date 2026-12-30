@@ -261,3 +261,9 @@ export class BackendService extends Context.Service<
     })
   );
 }
+
+export type {
+  BackendInvalidOffsetsError,
+  BackendInvalidArgumentError,
+  BackendBoundaryError,
+} from "../internal/backend-errors";

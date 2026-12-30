@@ -14,6 +14,7 @@
  *
  */
 
+import { requireAlignmentScores } from "../internal/quality-checks";
 import { type } from "arktype";
 import { SequenceError, ValidationError } from "@genotype-ts/core/errors";
 import { GenotypeString } from "@genotype-ts/core/genotype-string";
@@ -26,8 +27,8 @@ import {
   parseStartPosition,
   validateFinalCoordinates,
   validateRegionString,
-} from "./core/coordinates";
-import { reverseComplement } from "./core/sequence-manipulation";
+} from "@genotype-ts/core/operations/core/coordinates";
+import { reverseComplement } from "@genotype-ts/core/operations/core/sequence-manipulation";
 
 /**
  * Configuration options for subsequence extraction
@@ -579,6 +580,7 @@ export class SubseqExtractor {
     options: SubseqOptions
   ): T {
     const newId = this.buildSequenceId(original.id, region, options);
+    requireAlignmentScores(original);
     const quality = this.extractQualityScores(original, region, options);
     const seq = GenotypeString.fromString(subseq);
 

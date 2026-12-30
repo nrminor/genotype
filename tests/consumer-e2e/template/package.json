@@ -4,13 +4,15 @@
   "type": "module",
   "scripts": {
     "typecheck": "tsc --noEmit -p tsconfig.json",
+    "declarations": "tsc -p tsconfig.json --noEmit false --declaration --emitDeclarationOnly --outDir declarations && tsc --ignoreConfig --declaration --emitDeclarationOnly --types node --strict --exactOptionalPropertyTypes --moduleResolution bundler --module esnext --target es2022 --outDir declarations typecheck-ordinary.ts && tsc --ignoreConfig --noEmit --types node --strict --exactOptionalPropertyTypes --moduleResolution bundler --module esnext --target es2022 declarations/typecheck-effect.d.ts declarations/typecheck-ordinary.d.ts",
+    "runtime:effect": "node --test runtime-effect.mjs",
     "runtime:io": "node runtime-io.ts",
     "runtime:tabular": "node runtime-tabular.ts",
     "runtime:parquet": "node runtime-parquet.ts",
     "runtime:engine-native": "node runtime-engine-native.ts",
     "runtime:missing-native": "node runtime-missing-native.ts",
     "runtime:engine-wasm": "node runtime-engine-wasm.ts",
-    "check": "pnpm run typecheck && pnpm run runtime:io && pnpm run runtime:tabular && pnpm run runtime:parquet"
+    "check": "pnpm run typecheck && pnpm run declarations && pnpm run runtime:effect && pnpm run runtime:io && pnpm run runtime:tabular && pnpm run runtime:parquet"
   },
   "dependencies": {
     "effect": "4.1.7"

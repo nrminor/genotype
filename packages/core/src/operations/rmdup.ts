@@ -57,6 +57,10 @@ export class RmdupProcessor implements Processor<RmdupOptions> {
    * @param options - Deduplication options
    * @yields Unique sequences (first occurrence of duplicates)
    */
+  process<A extends AbstractSequence>(
+    source: AsyncIterable<A>,
+    options: RmdupOptions
+  ): AsyncIterable<A>;
   async *process(
     source: AsyncIterable<AbstractSequence>,
     options: RmdupOptions

@@ -13,6 +13,7 @@
  * through to the TypeScript implementation.
  */
 
+import { requireAlignmentBases } from "../internal/quality-checks";
 import { type } from "arktype";
 import { grepBatch } from "@genotype-ts/core/backend/service";
 import { GrepError, ValidationError } from "@genotype-ts/core/errors";
@@ -82,10 +83,10 @@ export class GrepProcessor implements Processor<GrepOptions> {
    * @param options - Grep options
    * @yields Sequences that match the pattern criteria
    */
-  async *process(
-    source: AsyncIterable<AbstractSequence>,
+  async *process<T extends AbstractSequence>(
+    source: AsyncIterable<T>,
     options: GrepOptions
-  ): AsyncIterable<AbstractSequence> {
+  ): AsyncIterable<T> {
     const validationResult = GrepOptionsSchema(options);
     if (validationResult instanceof type.errors) {
       throw new ValidationError(`Invalid grep options: ${validationResult.summary}`);
@@ -134,6 +135,7 @@ export class GrepProcessor implements Processor<GrepOptions> {
   private getSearchTarget(seq: AbstractSequence, target: string): string | null {
     switch (target) {
       case "sequence":
+        requireAlignmentBases(seq);
         return seq.sequence.toString();
       case "id":
         return seq.id;
@@ -210,21 +212,22 @@ export class GrepProcessor implements Processor<GrepOptions> {
    * and yields matching sequences. The invert flag is applied here after
    * the native call returns.
    */
-  private async *processNative(
-    source: AsyncIterable<AbstractSequence>,
+  private async *processNative<T extends AbstractSequence>(
+    source: AsyncIterable<T>,
     pattern: string,
     options: GrepOptions
-  ): AsyncIterable<AbstractSequence> {
+  ): AsyncIterable<T> {
     const patternBytes = new Uint8Array(Buffer.from(pattern));
     const maxEdits = options.allowMismatches ?? 0;
     const caseInsensitive = options.ignoreCase === true;
     const searchBothStrands = options.searchBothStrands === true;
     const invert = options.invert === true;
 
-    let batch: AbstractSequence[] = [];
+    let batch: T[] = [];
     let batchBytes = 0;
 
     for await (const seq of source) {
+      requireAlignmentBases(seq);
       batch.push(seq);
       batchBytes += seq.sequence.length;
 
@@ -252,14 +255,14 @@ export class GrepProcessor implements Processor<GrepOptions> {
  * Pack a batch of sequences, call the native grep kernel, and yield
  * sequences that match (or don't match, if inverted).
  */
-async function* flushBatch(
-  sequences: readonly AbstractSequence[],
+async function* flushBatch<T extends AbstractSequence>(
+  sequences: readonly T[],
   patternBytes: Uint8Array,
   maxEdits: number,
   caseInsensitive: boolean,
   searchBothStrands: boolean,
   invert: boolean
-): AsyncIterable<AbstractSequence> {
+): AsyncIterable<T> {
   const { data, offsets } = packSequences(sequences);
   const matches = await grepBatch(data, offsets, patternBytes, {
     maxEdits,

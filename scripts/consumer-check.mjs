@@ -119,6 +119,10 @@ const writeConsumerPackageJson = (consumerDir) => {
 const runConsumer = (label, scripts, installFlags = []) => {
   const consumerDir = mkdtempSync(join(tmpdir(), `genotype-consumer-${label}-`));
   cpSync(templateDir, consumerDir, { recursive: true });
+  cpSync(
+    join(projectRoot, "packages/core/test/fixtures/valid-alignments.bam"),
+    join(consumerDir, "valid-alignments.bam")
+  );
   writeConsumerPackageJson(consumerDir);
   console.log(`Running ${label} consumer check in ${consumerDir}`);
   run("pnpm", ["install", "--no-frozen-lockfile", ...installFlags], consumerDir);

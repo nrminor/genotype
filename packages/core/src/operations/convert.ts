@@ -6,6 +6,7 @@
  *
  */
 
+import { requireAlignmentScores } from "../internal/quality-checks";
 import { type } from "arktype";
 import { Predicate } from "effect";
 import { withQuality } from "@genotype-ts/core/constructors";
@@ -162,6 +163,7 @@ export class ConvertProcessor implements Processor<ConvertOptions> {
    * Convert quality encoding for a single sequence
    */
   private convertSequence(seq: AbstractSequence, options: ConvertOptions): AbstractSequence {
+    requireAlignmentScores(seq);
     if (!this.isQualityScoreBearing(seq)) {
       return seq;
     }

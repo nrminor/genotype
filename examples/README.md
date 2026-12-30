@@ -46,7 +46,8 @@ and writes a compressed FASTA.
 synthetic FASTA fixture.
 
 `summarize-alignments.ts` compares SAM filters by flags, mapping quality,
-reference, and region, then trims soft-clipped reads.
+reference, and region. It trims soft clips, detaches reads from their mapping
+coordinates, and writes both the stored and reverse-complemented sequences to FASTQ.
 
 `query-gtf.ts` filters annotations by feature type, chromosome, region, and
 normalized gene biotype, then extracts the selected exon intervals from FASTA.

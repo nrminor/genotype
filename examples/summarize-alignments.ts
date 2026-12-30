@@ -9,7 +9,7 @@
  * with normal sequence operations.
  */
 
-import { AlignmentParser, SeqOps } from "@genotype-ts/core";
+import { Alignment, AlignmentParser, SeqOps } from "@genotype-ts/core";
 
 const samPath = "examples/data/alignments.sam";
 
@@ -35,7 +35,7 @@ const highConfidenceMappings = await SeqOps.from(alignments)
 const chr1Count = await SeqOps.from(mappedRecords).filter({ referenceSequence: "chr1" }).count();
 
 // Region filters use familiar "reference:start-end" coordinates for simple
-// interval-style queries. The span is estimated from read length, not CIGAR.
+// interval-style queries. The span counts reference-consuming CIGAR operations.
 const regionCount = await SeqOps.from(mappedRecords).filter({ region: "chr1:25-40" }).count();
 
 // Alignment records are still sequence records, so predicate filters work too.
@@ -52,11 +52,18 @@ const trimmedSoftClips = await SeqOps.from(softClippedReads)
   .transform({ trimSoftClips: true })
   .collect();
 
-// Reuse the high-confidence subset for a sequence-only export.
-// FASTQ preserves bases and qualities, not the SAM alignment metadata.
-await SeqOps.from(highConfidenceMappings)
+// Missing SEQ has zero stored bases. Missing QUAL has no quality field.
+// Clip both columns in stored order, then detach them from live coordinates.
+// The detached read keeps its sourceAlignment snapshot through reversal.
+const reads = SeqOps.from(highConfidenceMappings)
+  .filter((record) => record.length > 0 && record.quality !== undefined)
   .transform({ trimSoftClips: true })
-  .writeFastq("examples/output/high-confidence-reads.fastq");
+  .map(Alignment.unmap);
+
+await reads.writeFastq("examples/output/high-confidence-reads.fastq");
+await reads
+  .transform({ reverseComplement: true })
+  .writeFastq("examples/output/reversed-reads.fastq.gz");
 
 const byReference = Map.groupBy(mappedRecords, (record) => record.referenceSequence);
 

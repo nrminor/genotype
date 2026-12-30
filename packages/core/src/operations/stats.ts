@@ -14,6 +14,7 @@
  *
  */
 
+import { hasAlignmentFormat } from "../internal/sequence-fields";
 import { type } from "arktype";
 import { classifyBatch } from "@genotype-ts/core/backend/service";
 import { SequenceError, ValidationError } from "@genotype-ts/core/errors";
@@ -174,6 +175,7 @@ interface StatsAccumulator {
   errorProbabilitySum: number;
 
   // Format detection
+  hasAlignment: boolean;
   hasFasta: boolean;
   hasFastq: boolean;
   hasProtein: boolean;
@@ -306,6 +308,7 @@ export class SequenceStatsCalculator {
       for await (const sequence of sequences) {
         this.processSequenceBookkeeping(sequence, accumulator, opts);
 
+        if (sequence.length === 0) continue;
         if (useKernel) {
           batch.push(sequence);
           batchBytes += sequence.sequence.length;
@@ -468,6 +471,7 @@ export class SequenceStatsCalculator {
       q30Count: 0,
       errorProbabilitySum: 0,
 
+      hasAlignment: false,
       hasFasta: false,
       hasFastq: false,
       hasProtein: false,
@@ -573,14 +577,11 @@ export class SequenceStatsCalculator {
     sequence: AbstractSequence | FASTXSequence,
     accumulator: StatsAccumulator
   ): void {
-    if (this.isQualityScoreBearing(sequence)) {
-      accumulator.hasFastq = true;
-      if (!accumulator.qualityEncoding) {
-        accumulator.qualityEncoding = sequence.qualityEncoding;
-      }
-    } else {
-      accumulator.hasFasta = true;
-    }
+    const scored = this.isQualityScoreBearing(sequence);
+    if (scored) accumulator.qualityEncoding ??= sequence.qualityEncoding;
+    if (hasAlignmentFormat(sequence)) accumulator.hasAlignment = true;
+    else if (scored) accumulator.hasFastq = true;
+    else accumulator.hasFasta = true;
   }
 
   /**
@@ -669,8 +670,7 @@ export class SequenceStatsCalculator {
       }),
 
       // Add quality statistics if FASTQ
-      ...(accumulator.hasFastq &&
-        options.includeQuality &&
+      ...(options.includeQuality &&
         accumulator.qualityCount > 0 &&
         accumulator.qualityEncoding !== undefined && {
           avgQuality: accumulator.totalQuality / accumulator.qualityCount,
@@ -691,6 +691,8 @@ export class SequenceStatsCalculator {
    * @private
    */
   private determineFormat(accumulator: StatsAccumulator): "FASTA" | "FASTQ" | "Mixed" | "Unknown" {
+    if (accumulator.hasAlignment)
+      return accumulator.hasFasta || accumulator.hasFastq ? "Mixed" : "Unknown";
     if (accumulator.hasFasta && accumulator.hasFastq) {
       return "Mixed";
     }

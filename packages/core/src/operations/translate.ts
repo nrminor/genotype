@@ -13,7 +13,7 @@ import { createFastaRecord } from "@genotype-ts/core/constructors";
 import { SequenceError, ValidationError } from "@genotype-ts/core/errors";
 import { packSequences } from "@genotype-ts/core/backend/batch";
 import type { TransformResult } from "@genotype-ts/core/backend/kernel-types";
-import type { AbstractSequence } from "@genotype-ts/core/types";
+import type { AbstractSequence, FastaSequence } from "@genotype-ts/core/types";
 import {
   GeneticCode,
   getGeneticCode,
@@ -239,7 +239,7 @@ export class TranslateProcessor {
   async *process(
     source: AsyncIterable<AbstractSequence>,
     options: TranslateOptions
-  ): AsyncIterable<AbstractSequence> {
+  ): AsyncIterable<FastaSequence> {
     // Direct ArkType validation with comprehensive constraints
     const validationResult = TranslateOptionsSchema(options);
     if (validationResult instanceof type.errors) {
@@ -259,7 +259,7 @@ export class TranslateProcessor {
   private async *translateNative(
     source: AsyncIterable<AbstractSequence>,
     options: TranslateOptions
-  ): AsyncIterable<AbstractSequence> {
+  ): AsyncIterable<FastaSequence> {
     const frames = this.determineFrames(options);
     const geneticCode = options.geneticCode ?? GeneticCode.STANDARD;
     const tables = getTranslationKernelTables(geneticCode);
@@ -273,7 +273,7 @@ export class TranslateProcessor {
     const flush = async function* (
       processor: TranslateProcessor,
       sequences: readonly AbstractSequence[]
-    ): AsyncGenerator<AbstractSequence> {
+    ): AsyncGenerator<FastaSequence> {
       const packed = packSequences(sequences);
       const perFrame = new Map<number, TransformResult>();
 
@@ -347,7 +347,7 @@ export class TranslateProcessor {
   private async *translateSequence(
     seq: AbstractSequence,
     options: TranslateOptions
-  ): AsyncIterable<AbstractSequence> {
+  ): AsyncIterable<FastaSequence> {
     const frames = this.determineFrames(options);
     const geneticCode = options.geneticCode ?? GeneticCode.STANDARD;
 
@@ -529,7 +529,7 @@ export class TranslateProcessor {
     translation: string,
     frame: number,
     options: TranslateOptions
-  ): AbstractSequence {
+  ): FastaSequence {
     const frameStr = frame > 0 ? `+${frame}` : `${frame}`;
     const id =
       options.includeFrameInId === true ? `${originalSeq.id}_frame_${frameStr}` : originalSeq.id;

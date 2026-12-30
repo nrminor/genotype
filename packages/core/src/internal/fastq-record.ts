@@ -1,5 +1,21 @@
-import { Match, Option, Predicate, Schema, SchemaGetter, SchemaIssue } from "effect";
-import type { FASTXSequence } from "@genotype-ts/core/types";
+import {
+  Match,
+  Result,
+  Option,
+  Predicate,
+  Schema,
+  SchemaGetter,
+  SchemaIssue,
+  type Types,
+} from "effect";
+import type { AbstractSequence, FASTXSequence } from "@genotype-ts/core/types";
+import {
+  alignmentPattern,
+  fastqPattern,
+  FastqFormat,
+  invalidSequence,
+  optionalMetadata,
+} from "./sequence-fields";
 import { GenotypeString } from "./genotype-string";
 
 export const QualityEncodingSchema = Schema.Literals(["phred33", "phred64", "solexa"]);
@@ -8,9 +24,9 @@ export type QualityEncoding = typeof QualityEncodingSchema.Type;
 // Schema.instanceOf requires a public constructor; GenotypeString owns construction.
 const isGenotypeString = (value: unknown): value is GenotypeString =>
   value instanceof GenotypeString;
-const GenotypeStringSchema = Schema.declare(isGenotypeString);
+export const GenotypeStringSchema = Schema.declare(isGenotypeString);
 
-const OwnedString = Schema.Union([Schema.String, GenotypeStringSchema]).pipe(
+export const OwnedString = Schema.Union([Schema.String, GenotypeStringSchema]).pipe(
   Schema.decodeTo(GenotypeStringSchema, {
     decode: SchemaGetter.transform((value) =>
       Predicate.isString(value) ? GenotypeString.fromString(value) : value.slice(0)
@@ -25,18 +41,8 @@ const PositiveSafeInteger = Schema.Int.check(
 const NonNegativeSafeInteger = Schema.Int.check(
   Schema.isBetween({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER })
 );
-const Description = Schema.optional(Schema.String).pipe(
-  Schema.decodeTo(Schema.optionalKey(Schema.String), {
-    decode: SchemaGetter.transformOptional(Option.filter(Predicate.isNotUndefined)),
-    encode: SchemaGetter.passthrough(),
-  })
-);
-const LineNumber = Schema.optional(PositiveSafeInteger).pipe(
-  Schema.decodeTo(Schema.optionalKey(PositiveSafeInteger), {
-    decode: SchemaGetter.transformOptional(Option.filter(Predicate.isNotUndefined)),
-    encode: SchemaGetter.passthrough(),
-  })
-);
+const Description = optionalMetadata(Schema.String);
+const LineNumber = optionalMetadata(PositiveSafeInteger);
 
 const SequenceStats = Schema.Struct({
   length: Schema.Number,
@@ -53,7 +59,7 @@ const RecordShape = Schema.Struct({
   qualityEncoding: QualityEncodingSchema,
   description: Schema.optionalKey(Schema.String),
   lineNumber: Schema.optionalKey(PositiveSafeInteger),
-  format: Schema.Literal("fastq"),
+  format: FastqFormat,
   length: NonNegativeSafeInteger,
   stats: Schema.optionalKey(SequenceStats),
 });
@@ -65,33 +71,34 @@ type Scored = Pick<
   "id" | "description" | "sequence" | "length" | "quality" | "qualityEncoding"
 >;
 
-function invalidRecord(): never {
-  const issue = new SchemaIssue.InvalidValue({
-    message: "Expected a sequence with both quality and qualityEncoding or neither",
-  });
-  throw new Schema.SchemaError(issue);
-}
+const invalidRecord = () =>
+  invalidSequence("Expected a sequence with both quality and qualityEncoding or neither");
 
 const invalidDescription = Predicate.not(Predicate.or(Predicate.isString, Predicate.isUndefined));
 const sequenceFields = { id: Match.string, sequence: isGenotypeString, length: Match.number };
 const withQuality = {
-  ...sequenceFields,
+  id: Match.string,
+  sequence: isGenotypeString,
+  length: Match.number,
   quality: isGenotypeString,
   qualityEncoding: Match.is(...QualityEncodingSchema.literals),
 };
 
-export const scoredRecord = Match.type<FASTXSequence & { readonly format?: string }>().pipe(
+export const checkedScores = Match.type<FASTXSequence & { readonly format?: string }>().pipe(
   Match.when({ description: invalidDescription }, invalidRecord),
-  Match.when(withQuality, (record): Option.Option<Scored> => Option.some(record)),
+  Match.when(withQuality, (record) => Result.succeed(Option.some<Scored>(record))),
   Match.whenOr(
-    { format: Match.is("fastq", "sam", "bam") },
+    fastqPattern,
+    alignmentPattern,
     { quality: Match.any },
     { qualityEncoding: Match.any },
     invalidRecord
   ),
-  Match.when(sequenceFields, () => Option.none()),
+  Match.when(sequenceFields, () => Result.succeed(Option.none<Scored>())),
   Match.orElse(invalidRecord)
 );
+
+export const scoredRecord = (record: FASTXSequence) => Result.getOrThrow(checkedScores(record));
 
 export function formatFastqText(seq: Scored): string {
   const header = seq.description ? `@${seq.id} ${seq.description}` : `@${seq.id}`;
@@ -156,7 +163,10 @@ function qualityIssue(
   return undefined;
 }
 
-function framingIssue(record: Scored): SchemaIssue.Issue | undefined {
+function framingIssue(
+  record: Scored,
+  declaredLength = record.length
+): SchemaIssue.Issue | undefined {
   const idIssue = textIssue(record.id, "id");
   if (idIssue) return idIssue;
   if (Predicate.isNotUndefined(record.description)) {
@@ -166,23 +176,85 @@ function framingIssue(record: Scored): SchemaIssue.Issue | undefined {
   if (record.sequence.length !== record.quality.length) {
     return invalid(["quality"], "Sequence and quality lengths differ");
   }
-  if (record.length !== record.sequence.length) {
+  if (declaredLength !== record.sequence.length) {
     return invalid(["length"], "Declared length differs from sequence length");
   }
   return undefined;
 }
 
-// Writers also receive operation outputs (including records with omitted names).
-// Check the fields needed for framing, not every base and quality byte again.
-export const fastqPackingIssue = Match.type<FastqSequence>().pipe(
-  Match.when({ description: invalidDescription }, () => invalid(["description"], "Expected text")),
-  Match.when({ ...withQuality, format: Match.is("fastq") }, framingIssue),
-  Match.orElse(() => invalid([], "Expected a FASTQ record with both quality and qualityEncoding"))
+/** Construct an operation result, not external input: an omitted name is valid. */
+export function fastqFromColumns(
+  source: AbstractSequence,
+  sequence: GenotypeString,
+  quality: GenotypeString,
+  qualityEncoding: QualityEncoding
+): FastqSequence {
+  const read: Types.Mutable<FastqSequence> = {
+    format: FastqFormat.literal,
+    id: source.id,
+    sequence,
+    length: sequence.length,
+    quality,
+    qualityEncoding,
+  };
+  if (Predicate.isNotUndefined(source.description)) read.description = source.description;
+  if (Predicate.isNotUndefined(source.lineNumber)) read.lineNumber = source.lineNumber;
+  return read;
+}
+
+function checkedFrame(record: FastqSequence, declaredLength = record.length) {
+  const issue = framingIssue(record, declaredLength);
+  return issue ? Result.fail(new Schema.SchemaError(issue)) : Result.succeed(record);
+}
+
+function measuredFrame(read: Scored, declaredLength: number) {
+  const record = fastqFromColumns(read, read.sequence, read.quality, read.qualityEncoding);
+  return checkedFrame(record, declaredLength);
+}
+
+const needsBases = (read: Scored) => !read.sequence.length || read.sequence.includes("=");
+const measuredOutput = Match.type<Scored & { readonly format?: string }>().pipe(
+  Match.whenAnd(alignmentPattern, needsBases, (read) => {
+    const issue = invalid(["sequence"], `${read.id}: FASTQ needs actual bases`);
+    return Result.fail(new Schema.SchemaError(issue));
+  }),
+  Match.when(fastqPattern, (read) => measuredFrame(read, read.length)),
+  Match.orElse((read) => measuredFrame(read, read.sequence.length))
+);
+
+function unscoredOutput(read: AbstractSequence, fallback: string | undefined) {
+  if (Predicate.isUndefined(fallback)) return invalidRecord();
+  const length = read.sequence.length;
+  const copies = Math.ceil(length / fallback.length);
+  const quality = GenotypeString.fromString(fallback.repeat(copies).slice(0, length));
+  const record = fastqFromColumns(read, read.sequence, quality, "phred33");
+  return checkedFrame(record);
+}
+
+/** Never repair a partial score pair or missing alignment QUAL with a default. */
+export function outputRecord(
+  input: AbstractSequence,
+  fallback: string | undefined
+): Result.Result<FastqSequence, Schema.SchemaError> {
+  const admitted = checkedScores(input);
+  if (Result.isFailure(admitted)) return Result.fail(admitted.failure);
+  return Option.match(admitted.success, {
+    onSome: measuredOutput,
+    onNone: () => unscoredOutput(input, fallback),
+  });
+}
+
+export const DefaultQuality = Schema.String.check(
+  Schema.isMinLength(1),
+  Schema.makeFilter((pattern) => qualityIssue(pattern, "phred33"))
 );
 
 /** Input-content policy, not a general validator for intentional operation outputs. */
 export function firstFastqContentIssue(record: FastqSequence): SchemaIssue.Issue | undefined {
   if (record.id.length === 0) return invalid(["id"], "Identifier must not be empty");
+  return editedContentIssue(record);
+}
+function editedContentIssue(record: FastqSequence): SchemaIssue.Issue | undefined {
   const issue = framingIssue(record);
   if (issue) return issue;
   for (let index = 0; index < record.sequence.length; index++) {
@@ -209,7 +281,7 @@ export const FastqRecordSchema = InputFields.pipe(
   Schema.decodeTo(AdmittedInput, {
     decode: SchemaGetter.transform((fields) => ({
       ...fields,
-      format: "fastq",
+      format: FastqFormat.literal,
       length: fields.sequence.length,
     })),
     encode: SchemaGetter.transform(({ format, length, stats, ...fields }) => fields),
@@ -223,8 +295,13 @@ export type FastqRecordInput = typeof FastqRecordSchema.Encoded;
  * Columns are owned copies. Encoding retains GenotypeString values, not JSON strings.
  */
 export const FastqSequenceSchema = Schema.Struct({
-  ...InputFields.fields,
-  format: Schema.Literal("fastq"),
+  id: Schema.String,
+  sequence: OwnedString,
+  quality: OwnedString,
+  qualityEncoding: QualityEncodingSchema,
+  description: Description,
+  lineNumber: LineNumber,
+  format: FastqFormat,
   length: NonNegativeSafeInteger,
   stats: Schema.optionalKey(SequenceStats),
 }).pipe(Schema.decodeTo(AdmittedInput));
@@ -241,3 +318,23 @@ export const QualitySchema = Schema.Struct({
       encode: SchemaGetter.forbiddenEncoding,
     })
   );
+
+const Replacements = Schema.Struct({
+  sequence: OwnedString,
+  quality: OwnedString,
+  qualityEncoding: QualityEncodingSchema,
+});
+export type Replacements = typeof Replacements.Encoded;
+const decodeReplacement = Schema.decodeResult(Replacements, { onExcessProperty: "error" });
+
+const edited = Schema.decodeResult(RecordShape.check(Schema.makeFilter(editedContentIssue)));
+
+/** Replace both columns together, without carrying statistics or unrelated refinements. */
+export function replaceBases(
+  read: FastqSequence,
+  replacement: Replacements
+): Result.Result<FastqSequence, Schema.SchemaError> {
+  return Result.flatMap(decodeReplacement(replacement), ({ sequence, quality, qualityEncoding }) =>
+    edited(fastqFromColumns(read, sequence, quality, qualityEncoding))
+  );
+}

@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { GenotypeString } from "@genotype-ts/core";
 import { createFastqRecord } from "@genotype-ts/core/constructors";
 import { SeqOps, seqops } from "@genotype-ts/core/seqops";
-import { fromParquet } from "@genotype-ts/parquet";
+import { fromParquet } from "@genotype-ts/parquet/seqops-ext";
 
 async function* reads() {
   yield createFastqRecord({
@@ -64,6 +64,26 @@ try {
       ["r1", "r2"]
     );
   }
+  const q = createFastqRecord({
+    id: "a",
+    sequence: "AACG",
+    quality: "!I#J",
+    qualityEncoding: "phred33",
+  });
+  const p = SeqOps.from([q])
+    .enumerate()
+    .map(() => q)
+    .transform({ reverseComplement: true });
+  await p.writeParquet(join(dir, "pipeline.parquet"));
+  const input = SeqOps.fromParquet(join(dir, "pipeline.parquet"));
+  for (const x of await Promise.all([input.collect(), input.collect()])) {
+    assert.equal(x.length, 1);
+    assert.equal(x[0]!.id, "a");
+    assert.equal(x[0]!.sequence.toString(), "CGTT");
+  }
+  await p.writeTSV(join(dir, "pipeline.tsv"));
+  assert.match(await readFile(join(dir, "pipeline.tsv"), "utf8"), /a\tCGTT/);
+
   console.log("Installed Parquet extensions round-tripped public FASTQ records");
 } finally {
   await rm(dir, { recursive: true, force: true });

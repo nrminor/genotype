@@ -100,7 +100,7 @@ IIIIIIIIIIII`;
       ).rejects.toThrow();
     });
 
-    test("should handle multi-line quality contaminated with @ marker", async () => {
+    test("should handle quality starting with @ marker", async () => {
       // Critical gotcha: @ (ASCII 64) appears in Phred+64 quality strings
       const contaminatedQuality = `@read_with_at_in_quality
 ATCGATCG
@@ -108,14 +108,14 @@ ATCGATCG
 @@@@IIII`; // @ at start of quality line (ASCII 64, valid Phred+64)
 
       const parser = new FastqParser();
-      const sequences = parser.parseMultiLineString(contaminatedQuality);
+      const sequences = await collectAsync(parser.parseString(contaminatedQuality));
 
       expect(sequences).toHaveLength(1);
       expect(sequences[0]!.quality).toEqualSequence("@@@@IIII");
       expect(sequences[0]!.sequence).toEqualSequence("ATCGATCG");
     });
 
-    test("should handle multi-line quality contaminated with + marker", async () => {
+    test("should handle quality starting with + marker", async () => {
       // Critical gotcha: + (ASCII 43) can appear in quality strings
       const contaminatedPlus = `@read_with_plus_in_quality
 ATCGATCG
@@ -123,7 +123,7 @@ ATCGATCG
 +++IIIII`; // + at start of quality line (valid quality character)
 
       const parser = new FastqParser();
-      const sequences = parser.parseMultiLineString(contaminatedPlus);
+      const sequences = await collectAsync(parser.parseString(contaminatedPlus));
 
       expect(sequences).toHaveLength(1);
       expect(sequences[0]!.quality).toEqualSequence("+++IIIII");

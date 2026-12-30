@@ -4,10 +4,8 @@
  * Parses paired-end sequencing data from two FASTQ files (R1 and R2) simultaneously,
  * optionally validating that read IDs are synchronized. Uses two FastqParser instances
  * internally, inheriting all their capabilities including:
- * - Quality encoding detection and conversion
- * - Multi-line format handling (Sanger specification compliance)
+ * - Quality encoding detection
  * - Streaming for memory efficiency
- * - Quality score parsing and statistics
  * - Comprehensive validation
  *
  * **Paired-End Sequencing Background:**
@@ -135,10 +133,8 @@ export function defaultExtractPairId(id: string): string {
  * Parses paired-end sequencing data from two FASTQ files (R1 and R2) simultaneously,
  * optionally validating that read IDs are synchronized. Uses two FastqParser instances
  * internally, inheriting all their capabilities including:
- * - Quality encoding detection and conversion
- * - Multi-line format handling
+ * - Quality encoding detection
  * - Streaming for memory efficiency
- * - Quality score parsing and statistics
  *
  * **Key Features:**
  * - Streaming architecture: O(1) memory per pair
@@ -407,30 +403,4 @@ export class PairedFastqParser {
       }
     }
   }
-
-  /**
-   * Get parsing metrics from both R1 and R2 parsers
-   *
-   * @returns Combined metrics from both parsers
-   *
-   * @example
-   * ```typescript
-   * const parser = new PairedFastqParser();
-   * // ... parse some files ...
-   *
-   * const metrics = parser.getMetrics();
-   * console.log(`R1 sequences: ${metrics.r1.totalSequences}`);
-   * console.log(`R2 sequences: ${metrics.r2.totalSequences}`);
-   * console.log(`R1 fast path: ${metrics.r1.fastPathCount}`);
-   * console.log(`R2 fast path: ${metrics.r2.fastPathCount}`);
-   * ```
-   */
-  getMetrics() {
-    return {
-      r1: this.r1Parser.getMetrics(),
-      r2: this.r2Parser.getMetrics(),
-    };
-  }
 }
-
-// PairSyncError and PairedFastqParser are already exported via class declarations above

@@ -57,6 +57,7 @@
 import type { AbstractSequence } from "@genotype-ts/core/types";
 import { hashBatch } from "@genotype-ts/core/backend/service";
 import { getNodeNativeKernelSync } from "#host";
+import { requireAlignmentBases } from "../../internal/quality-checks";
 import { extractHashKey, packSequences } from "@genotype-ts/core/backend/batch";
 import { BloomFilter, ScalableBloomFilter } from "./bloom-filter";
 
@@ -667,6 +668,7 @@ export class SequenceDeduplicator {
     let batchBytes = 0;
 
     for await (const seq of sequences) {
+      requireAlignmentBases(seq);
       batch.push(seq);
       batchBytes += seq.sequence.length;
 
@@ -687,6 +689,7 @@ export class SequenceDeduplicator {
     let batchBytes = 0;
 
     for await (const seq of sequences) {
+      requireAlignmentBases(seq);
       batch.push(seq);
       batchBytes += seq.sequence.length;
 
@@ -886,6 +889,7 @@ export class ExactDeduplicator {
     let batchBytes = 0;
 
     for await (const seq of sequences) {
+      requireAlignmentBases(seq);
       batch.push(seq);
       batchBytes += seq.sequence.length;
 

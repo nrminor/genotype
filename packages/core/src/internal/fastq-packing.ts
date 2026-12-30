@@ -3,9 +3,7 @@ import {
   Cause,
   Effect,
   Match,
-  Option,
   Predicate,
-  Pull,
   Result,
   Schema,
   SchemaIssue,
@@ -13,8 +11,9 @@ import {
 } from "effect";
 import { BatchLimits } from "@genotype-ts/core/backend/common";
 import type { FastqBatch } from "@genotype-ts/core/backend/types";
-import type { FastaSequence, FastqSequence } from "@genotype-ts/core/types";
-import { fastqPackingIssue } from "./fastq-record";
+import type { AbstractSequence, FastaSequence, FastqSequence } from "@genotype-ts/core/types";
+import { ChunkCursor } from "./chunk-cursor";
+import { outputRecord } from "./fastq-record";
 import { genotypeStringInternal } from "./genotype-string";
 
 export const defaultBatchLimits = BatchLimits.make({
@@ -184,63 +183,40 @@ export class FastqPacking {
   }
 }
 
-function packWriterRecord(packing: FastqPacking, record: FastqSequence) {
-  const issue = fastqPackingIssue(record);
-  if (Predicate.isNotUndefined(issue)) return Result.fail(new Schema.SchemaError(issue));
-  return packing.push(record);
-}
-
-export async function* packWriterInput(
-  input: AsyncIterator<FastqSequence>,
-  signal: AbortSignal,
-  limits: BatchLimits,
-  onDrained: () => void
-): AsyncGenerator<Array.NonEmptyReadonlyArray<FastqBatch>, Schema.SchemaError | undefined> {
-  const packing = new FastqPacking(limits);
-  while (!signal.aborted) {
-    const item = await input.next();
-    if (item.done) onDrained();
-    if (signal.aborted) break;
-    const packed = item.done ? packing.finish() : packWriterRecord(packing, item.value);
-    if (Result.isFailure(packed)) return packed.failure;
-    if (Array.isReadonlyArrayNonEmpty(packed.success)) yield packed.success;
-    if (item.done) break;
+const nextBatch = Effect.fnUntraced(function* <E>(
+  records: ChunkCursor<AbstractSequence, E>,
+  packing: FastqPacking,
+  defaultQuality: string | undefined
+) {
+  while (!records.done) {
+    if (records.empty) yield* records.refill;
+    const packed = records.done
+      ? packing.finish()
+      : Result.flatMap(outputRecord(records.take(), defaultQuality), (read) => packing.push(read));
+    if (Result.isFailure(packed)) return yield* Effect.fail(packed.failure);
+    if (Array.isReadonlyArrayNonEmpty(packed.success)) return packed.success;
   }
-  return undefined;
-}
+  return yield* Cause.done();
+});
 
-/** Stop processing a source chunk as soon as a transition emits output. */
+/** Admit only as much of the current chunk as needed to form a batch. */
 export function packFastqBatchStream<E, R>(
   records: Stream.Stream<FastqSequence, E, R>,
   limits: BatchLimits
+): Stream.Stream<FastqBatch, E | Schema.SchemaError, R>;
+export function packFastqBatchStream<E, R>(
+  records: Stream.Stream<AbstractSequence, E, R>,
+  limits: BatchLimits,
+  defaultQuality: string | undefined
+): Stream.Stream<FastqBatch, E | Schema.SchemaError, R>;
+export function packFastqBatchStream<E, R>(
+  records: Stream.Stream<AbstractSequence, E, R>,
+  limits: BatchLimits,
+  defaultQuality?: string
 ): Stream.Stream<FastqBatch, E | Schema.SchemaError, R> {
   return Stream.transformPull(records, (pull) => {
+    const input = new ChunkCursor(pull);
     const packing = new FastqPacking(limits);
-    const read = pull.pipe(
-      Effect.map(Option.some),
-      Pull.catchDone(() => Effect.succeed(Option.none()))
-    );
-    let current = Array.empty<FastqSequence>()[Symbol.iterator]();
-    let done = false;
-
-    const nextBatch = Effect.gen(function* () {
-      while (!done) {
-        let item = current.next();
-        if (item.done) {
-          const rows = yield* read;
-          if (Option.isNone(rows)) {
-            done = true;
-          } else {
-            current = rows.value[Symbol.iterator]();
-            item = current.next();
-          }
-        }
-        const packed = item.done ? packing.finish() : packWriterRecord(packing, item.value);
-        if (Result.isFailure(packed)) return yield* Effect.fail(packed.failure);
-        if (Array.isReadonlyArrayNonEmpty(packed.success)) return packed.success;
-      }
-      return yield* Cause.done();
-    });
-    return Effect.succeed(nextBatch);
+    return Effect.succeed(nextBatch(input, packing, defaultQuality));
   });
 }

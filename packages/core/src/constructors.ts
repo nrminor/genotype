@@ -15,7 +15,6 @@ import { FastqRecordSchema, type FastqRecordInput } from "./internal/fastq-recor
 export type { FastqRecordInput } from "./internal/fastq-record";
 import type {
   AbstractSequence,
-  AlignmentRecord,
   FastaSequence,
   FastqSequence,
   KmerSequence,
@@ -98,42 +97,7 @@ export function createKmerRecord<K extends number>(input: KmerRecordInput<K>): K
   return { ...rest, sequence, length: sequence.length } as KmerSequence<K>;
 }
 
-/**
- * Input fields for creating an alignment record.
- *
- * The `sequence` and `quality` fields accept either a plain string or
- * an existing GenotypeString. The `format` discriminant ("sam" or
- * "bam") must be provided by the caller since the constructor doesn't
- * know which parser produced the record.
- */
-export interface AlignmentRecordInput {
-  readonly format: "sam" | "bam";
-  readonly id: string;
-  readonly sequence: GenotypeString | string;
-  readonly quality: GenotypeString | string;
-  readonly qualityEncoding: QualityEncoding;
-  readonly flag: number;
-  readonly referenceSequence: string;
-  readonly position: number;
-  readonly mappingQuality: number;
-  readonly cigar: string;
-  readonly description?: string | undefined;
-  readonly lineNumber?: number | undefined;
-}
-
-/**
- * Creates a fully typed alignment record from the given fields.
- *
- * The `length` field is derived from the sequence. The `sequence` and
- * `quality` fields are normalized to GenotypeString if provided as
- * plain strings.
- */
-export function createAlignmentRecord(input: AlignmentRecordInput): AlignmentRecord {
-  const sequence = GenotypeString.fromString(input.sequence);
-  const quality = GenotypeString.fromString(input.quality);
-  const { sequence: _s, quality: _q, ...rest } = input;
-  return { ...rest, sequence, quality, length: sequence.length } as AlignmentRecord;
-}
+export { createAlignmentRecord, type AlignmentRecordInput } from "./internal/alignment-record";
 
 /**
  * Returns a copy of the record with a new sequence value.

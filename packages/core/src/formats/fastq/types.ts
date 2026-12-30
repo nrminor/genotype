@@ -7,14 +7,7 @@
 
 import type { FastqSequence, ParserOptions, QualityEncoding } from "@genotype-ts/core/types";
 
-/**
- * Parsing strategy for FASTQ format selection
- *
- * Determines which parsing algorithm to use:
- * - 'auto': Automatically detect format complexity and choose optimal parser
- * - 'fast': Force fast path parser for simple 4-line FASTQ (will fail on complex)
- * - 'state-machine': Force state machine parser for any valid FASTQ format
- */
+/** Ignored by the four-line reader. */
 export type ParsingStrategy = "auto" | "fast" | "state-machine";
 
 /**
@@ -57,22 +50,11 @@ export interface FastqParserOptions extends ParserOptions {
   parseQualityScores?: boolean;
   /** Legacy hint, currently ignored. This cannot disable mandatory FASTQ input admission. */
   validationLevel?: "none" | "quick" | "full";
-  /**
-   * Parsing strategy selection
-   * - 'auto': Automatically detect and choose (default)
-   * - 'fast': Force fast path parser (4-line format only)
-   * - 'state-machine': Force state machine parser (handles all formats)
-   */
+  /** Ignored. Only four-line FASTQ input is supported. */
   parsingStrategy?: ParsingStrategy;
-  /**
-   * Confidence threshold for auto-detection
-   * When format detection confidence is below this, use state machine
-   * Default: 0.8
-   */
+  /** Ignored. No parsing strategy selection is performed. */
   confidenceThreshold?: number;
-  /**
-   * Enable debug logging for strategy selection
-   */
+  /** Ignored. No parsing strategy selection is performed. */
   debugStrategy?: boolean;
 }
 

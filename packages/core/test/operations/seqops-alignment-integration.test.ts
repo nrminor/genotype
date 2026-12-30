@@ -11,6 +11,7 @@
 import { join } from "path";
 import { beforeAll, describe, expect, test } from "vitest";
 import { createFastaRecord } from "@genotype-ts/core/constructors";
+import * as Alignment from "@genotype-ts/core/alignment";
 import { AlignmentParser } from "@genotype-ts/core/formats/alignment";
 import { seqops } from "@genotype-ts/core/operations";
 import type { AlignmentRecord } from "@genotype-ts/core/types";
@@ -64,8 +65,14 @@ describe("SeqOps alignment integration", () => {
       expect(results.length).toBe(uniqueSeqs.size);
     });
 
-    test("transform reverse-complements alignment records", async () => {
+    test("reversal requires detachment", async () => {
+      await expect(
+        seqops(makeAsync(records.slice(0, 1)))
+          .transform({ reverseComplement: true })
+          .collect()
+      ).rejects.toThrow("Alignment.unmap");
       const results = await seqops(makeAsync(records.slice(0, 1)))
+        .map(Alignment.unmap)
         .transform({ reverseComplement: true })
         .collect();
 
@@ -101,12 +108,13 @@ describe("SeqOps alignment integration", () => {
       const results = await seqops(makeAsync(records)).quality({ minScore: 30 }).collect();
 
       // The unmapped read (read3) has ! quality (Phred 0), should be filtered
-      const unmapped = results.find((r) => (r as AlignmentRecord).flag === 4);
+      const unmapped = results.find((r) => r.flag === 4);
       expect(unmapped).toBeUndefined();
     });
 
-    test("quality trimming works on alignment records", async () => {
+    test("quality trimming works after detaching alignment records", async () => {
       const results = await seqops(makeAsync(records))
+        .map(Alignment.unmap)
         .quality({ trim: true, trimThreshold: 20 })
         .collect();
 
@@ -145,6 +153,7 @@ describe("SeqOps alignment integration", () => {
 
     test("quality trim → filter → stats", async () => {
       const stats = await seqops(makeAsync(records))
+        .map(Alignment.unmap)
         .quality({ trim: true, trimThreshold: 20 })
         .filter({ minLength: 5 })
         .stats();
@@ -156,13 +165,13 @@ describe("SeqOps alignment integration", () => {
     test("alignment records preserve alignment fields through pipeline", async () => {
       const results = await seqops(makeAsync(records)).filter({ minLength: 10 }).collect();
 
-      for (const r of results) {
-        const alignment = r as AlignmentRecord;
-        expect(typeof alignment.flag).toBe("number");
-        expect(typeof alignment.referenceSequence).toBe("string");
-        expect(typeof alignment.position).toBe("number");
-        expect(typeof alignment.mappingQuality).toBe("number");
-        expect(typeof alignment.cigar).toBe("string");
+      expect(results.length).toBeGreaterThan(0);
+      for (const alignment of results) {
+        expect(alignment.flag).toBeTypeOf("number");
+        expect(alignment.referenceSequence).toBeTypeOf("string");
+        expect(alignment.position).toBeTypeOf("number");
+        expect(alignment.mappingQuality).toBeTypeOf("number");
+        expect(alignment.cigar).toBeTypeOf("string");
       }
     });
   });
@@ -187,7 +196,7 @@ describe("SeqOps alignment integration", () => {
       // minMapQ 50 keeps mapQ >= 50: read1 pair + read2 pair = 4
       expect(results).toHaveLength(4);
       for (const r of results) {
-        expect((r as AlignmentRecord).mappingQuality).toBeGreaterThanOrEqual(50);
+        expect(r.mappingQuality).toBeGreaterThanOrEqual(50);
       }
     });
 
@@ -197,7 +206,7 @@ describe("SeqOps alignment integration", () => {
       // mapQ <= 50: read2 pair (2) + read4 pair (2) + read3 (1) = 5
       expect(results).toHaveLength(5);
       for (const r of results) {
-        expect((r as AlignmentRecord).mappingQuality).toBeLessThanOrEqual(50);
+        expect(r.mappingQuality).toBeLessThanOrEqual(50);
       }
     });
 
@@ -207,7 +216,7 @@ describe("SeqOps alignment integration", () => {
       // 7 total - 1 unmapped = 6
       expect(results).toHaveLength(6);
       for (const r of results) {
-        expect((r as AlignmentRecord).flag & 0x4).toBe(0);
+        expect(r.flag & 0x4).toBe(0);
       }
     });
 
@@ -217,7 +226,7 @@ describe("SeqOps alignment integration", () => {
       // First-in-pair (0x40): read1 fwd (99), read2 fwd (99), read4 rev (83) = 3
       expect(results).toHaveLength(3);
       for (const r of results) {
-        expect((r as AlignmentRecord).flag & 0x40).toBe(0x40);
+        expect(r.flag & 0x40).toBe(0x40);
       }
     });
 
@@ -229,7 +238,7 @@ describe("SeqOps alignment integration", () => {
       // chr2: read4 pair = 2
       expect(results).toHaveLength(2);
       for (const r of results) {
-        expect((r as AlignmentRecord).referenceSequence).toBe("chr2");
+        expect(r.referenceSequence).toBe("chr2");
       }
     });
 
@@ -282,9 +291,9 @@ describe("SeqOps alignment integration", () => {
       expect(trimmed.sequence.toString()).toBe("GGCCTTAA");
       expect(trimmed.length).toBe(8);
       // Quality should also be trimmed
-      expect((trimmed as AlignmentRecord).quality.toString()).toBe("HHHHHHHH");
+      expect(trimmed.quality?.toString()).toBe("HHHHHHHH");
       // CIGAR should be updated
-      expect((trimmed as AlignmentRecord).cigar).toBe("8M");
+      expect(trimmed.cigar).toBe("8M");
     });
 
     test("trimSoftClips leaves reads without soft clips unchanged", async () => {

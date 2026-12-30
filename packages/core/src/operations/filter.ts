@@ -11,6 +11,11 @@
  * weighting) and ambiguity detection in a single batched pass.
  */
 
+import { isAttached } from "../internal/alignment-record";
+import { invalidSequence } from "../internal/sequence-fields";
+import { span } from "../internal/cigar";
+import { Match, Predicate, Result } from "effect";
+import { requireAlignmentBases } from "../internal/quality-checks";
 import { type } from "arktype";
 import { ValidationError } from "@genotype-ts/core/errors";
 import { packSequences } from "@genotype-ts/core/backend/batch";
@@ -127,15 +132,16 @@ export class FilterProcessor implements Processor<FilterOptions> {
    * @param options - Filter options
    * @yields Sequences that pass all filter criteria
    */
-  async *process(
-    source: AsyncIterable<AbstractSequence>,
-    options: FilterOptions & Partial<AlignmentFilterOptions>
-  ): AsyncIterable<AbstractSequence> {
+  async *process<T extends AbstractSequence>(
+    source: AsyncIterable<T>,
+    options: FilterOptions & AlignmentFilterOptions
+  ): AsyncIterable<T> {
     const validationResult = FilterOptionsSchema(options);
     if (validationResult instanceof type.errors) {
       throw new ValidationError(`Invalid filter options: ${validationResult.summary}`);
     }
 
+    const checkAlignment = needsAlignment(options);
     const needsClassify =
       options.minGC !== undefined ||
       options.maxGC !== undefined ||
@@ -143,6 +149,7 @@ export class FilterProcessor implements Processor<FilterOptions> {
 
     if (!needsClassify) {
       for await (const seq of source) {
+        if (checkAlignment && !passesAlignmentFilters(seq, options)) continue;
         if (this.passesFilter(seq, options)) {
           yield seq;
         }
@@ -150,13 +157,15 @@ export class FilterProcessor implements Processor<FilterOptions> {
       return;
     }
 
-    let batch: AbstractSequence[] = [];
+    let batch: T[] = [];
     let batchBytes = 0;
 
     for await (const seq of source) {
+      if (checkAlignment && !passesAlignmentFilters(seq, options)) continue;
       if (!passesCheapFilters(seq, options)) {
         continue;
       }
+      requireAlignmentBases(seq);
       batch.push(seq);
       batchBytes += seq.sequence.length;
       if (batchBytes >= BATCH_BYTE_BUDGET) {
@@ -180,7 +189,7 @@ export class FilterProcessor implements Processor<FilterOptions> {
    */
   private passesFilter(
     seq: AbstractSequence,
-    options: FilterOptions & Partial<AlignmentFilterOptions>
+    options: FilterOptions & AlignmentFilterOptions
   ): boolean {
     // Length filters - early returns for better readability
     if (options.minLength && seq.length < options.minLength) {
@@ -233,34 +242,38 @@ export class FilterProcessor implements Processor<FilterOptions> {
       return false;
     }
 
-    // Alignment-specific filters
-    if (!passesAlignmentFilters(seq, options)) {
-      return false;
-    }
-
     return true;
   }
 }
 
-/**
- * Apply alignment-specific filters. These check fields that only exist
- * on AlignmentRecord (flag, mappingQuality, referenceSequence, position).
- * If the record doesn't have these fields, the filters are skipped.
- */
+const needsAlignment = Match.type<AlignmentFilterOptions>().pipe(
+  Match.whenOr(
+    { minMapQ: Predicate.isNotUndefined },
+    { maxMapQ: Predicate.isNotUndefined },
+    { includeFlags: Predicate.isNotUndefined },
+    { excludeFlags: Predicate.isNotUndefined },
+    { referenceSequence: Predicate.isNotUndefined },
+    { region: Predicate.isNotUndefined },
+    () => true
+  ),
+  Match.orElse(() => false)
+);
+
+/** Check live fields only when requested. Detached history never satisfies an alignment filter. */
 function passesAlignmentFilters(
-  seq: AbstractSequence,
-  options: Partial<AlignmentFilterOptions>
+  record: AbstractSequence,
+  options: AlignmentFilterOptions
 ): boolean {
-  const hasAlignmentFields = "flag" in seq && "mappingQuality" in seq;
-  if (!hasAlignmentFields) return true;
-
-  const record = seq as AbstractSequence & {
-    flag: number;
-    mappingQuality: number;
-    referenceSequence: string;
-    position: number;
-  };
-
+  if (!isAttached(record)) {
+    return Result.getOrThrow(
+      invalidSequence(`${record.id}: alignment filters require live alignment fields`)
+    );
+  }
+  if (
+    (options.minMapQ !== undefined || options.maxMapQ !== undefined) &&
+    record.mappingQuality === 255
+  )
+    return false;
   if (options.minMapQ !== undefined && record.mappingQuality < options.minMapQ) {
     return false;
   }
@@ -288,9 +301,10 @@ function passesAlignmentFilters(
       if (record.referenceSequence !== parsed.ref) return false;
       if (record.position === 0) return false; // unmapped
       if (record.position > parsed.end) return false;
-      // Without CIGAR-aware span calculation, we assume the read
-      // extends at least seq.length bases from its start position.
-      const readEnd = record.position + seq.length - 1;
+      if ((record.flag & 4) !== 0 || record.cigar === "*") return false;
+      const { reference } = Result.getOrThrow(span(record.cigar, record.length || undefined));
+      const readEnd = record.position + reference - 1;
+      if (reference === 0) return false;
       if (readEnd < parsed.start) return false;
     }
   }
@@ -314,7 +328,7 @@ function parseRegion(region: string): { ref: string; start: number; end: number 
  */
 function passesCheapFilters(
   seq: AbstractSequence,
-  options: FilterOptions & Partial<AlignmentFilterOptions>
+  options: FilterOptions & AlignmentFilterOptions
 ): boolean {
   if (options.minLength !== undefined && seq.length < options.minLength) {
     return false;
@@ -333,10 +347,6 @@ function passesCheapFilters(
     return false;
   }
   if (options.excludeIds?.includes(seq.id)) {
-    return false;
-  }
-  // Alignment-specific filters are cheap too
-  if (!passesAlignmentFilters(seq, options)) {
     return false;
   }
   return true;
@@ -368,10 +378,10 @@ function gcContentFromCounts(counts: Uint32Array, base: number): number {
  * Run the classify kernel on a batch of pre-filtered sequences and yield
  * those that pass the GC content and/or ambiguity checks.
  */
-async function* flushFilterBatch(
-  batch: AbstractSequence[],
-  options: FilterOptions & Partial<AlignmentFilterOptions>
-): AsyncIterable<AbstractSequence> {
+async function* flushFilterBatch<T extends AbstractSequence>(
+  batch: T[],
+  options: FilterOptions & AlignmentFilterOptions
+): AsyncIterable<T> {
   const { data, offsets } = packSequences(batch);
   const result = await classifyBatch(data, offsets);
   const counts = result.counts;

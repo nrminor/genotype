@@ -2,6 +2,7 @@
  * Sequence deduplication processor
  */
 
+import { requireAlignmentBases, requireAlignmentScores } from "../internal/quality-checks";
 import type { AbstractSequence, QualityEncoding } from "@genotype-ts/core/types";
 import { hashBatch } from "@genotype-ts/core/backend/service";
 import { extractHashKey, packSequences } from "@genotype-ts/core/backend/batch";
@@ -138,6 +139,7 @@ export class UniqueProcessor<
     const seen = new Map<string, T>();
 
     for await (const seq of source) {
+      if (conflictResolution === "highest-quality") requireAlignmentScores(seq);
       const key = keyFn(seq);
 
       if (!seen.has(key)) {
@@ -172,6 +174,8 @@ export class UniqueProcessor<
     let batchBytes = 0;
 
     for await (const seq of source) {
+      if (conflictResolution === "highest-quality") requireAlignmentScores(seq);
+      requireAlignmentBases(seq);
       batch.push(seq);
       batchBytes += seq.sequence.length;
 

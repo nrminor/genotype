@@ -7,6 +7,7 @@
  *
  */
 
+import type { Options as BuiltInOptions } from "../internal/transform";
 import type { AbstractSequence, KmerSequence, PrimerSequence } from "@genotype-ts/core/types";
 import {
   sequenceArrayToMap,
@@ -133,42 +134,8 @@ export interface AlignmentFilterOptions {
  *
  * Transformations modify the sequence string itself.
  */
-export interface TransformOptions {
-  /** Reverse the sequence */
-  reverse?: boolean;
-
-  /** Complement the sequence (A↔T, C↔G) */
-  complement?: boolean;
-
-  /** Reverse complement the sequence */
-  reverseComplement?: boolean;
-
-  /** Convert DNA to RNA (T → U) */
-  toRNA?: boolean;
-
-  /** Convert RNA to DNA (U → T) */
-  toDNA?: boolean;
-
-  /** Convert sequence to uppercase */
-  upperCase?: boolean;
-
-  /** Convert sequence to lowercase */
-  lowerCase?: boolean;
-
-  /** Custom transformation function */
-  custom?: (seq: string) => string;
-}
-
-/**
- * Alignment-specific transform options for AlignmentRecord streams.
- *
- * These options are only available when the stream is typed as
- * AlignmentRecord, enforced by the SeqOps overload.
- */
-export interface AlignmentTransformOptions {
-  /** Remove soft-clipped bases from sequence and quality using the CIGAR string. */
-  trimSoftClips?: boolean;
-}
+export type { TransformOptions } from "../internal/transform";
+export type AlignmentTransformOptions = BuiltInOptions;
 
 /**
  * Options for cleaning and sanitizing sequences

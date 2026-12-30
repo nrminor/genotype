@@ -106,10 +106,10 @@ export class SampleProcessor {
    * @param options - Sample options
    * @yields Sampled sequences according to specified strategy
    */
-  async *process(
-    source: AsyncIterable<AbstractSequence>,
+  async *process<T extends AbstractSequence>(
+    source: AsyncIterable<T>,
     options: SampleOptions
-  ): AsyncIterable<AbstractSequence> {
+  ): AsyncIterable<T> {
     // Direct ArkType validation
     const validationResult = SampleOptionsSchema(options);
     if (validationResult instanceof type.errors) {
@@ -132,7 +132,7 @@ export class SampleProcessor {
     switch (strategy) {
       case "reservoir": {
         // Use superior core ReservoirSampler
-        const sampler = new ReservoirSampler<AbstractSequence>(sampleSize, options.seed);
+        const sampler = new ReservoirSampler<T>(sampleSize, options.seed);
         for await (const seq of source) {
           sampler.add(seq);
         }
@@ -148,7 +148,7 @@ export class SampleProcessor {
 
       case "random": {
         // Use superior core RandomSampler with optimized Fisher-Yates
-        const sampler = new RandomSampler<AbstractSequence>(sampleSize, options.seed);
+        const sampler = new RandomSampler<T>(sampleSize, options.seed);
         yield* sampler.sample(source);
         break;
       }

@@ -307,3 +307,7 @@ import { detectVariant } from "./formats";
 export const VERSION = "0.3.0";
 export const SUPPORTED_FORMATS = ["fasta", "fastq", "bed", "sam", "bam"] as const;
 export const SUPPORTED_COMPRESSIONS = ["gzip", "zstd"] as const;
+
+export * as Alignment from "./alignment";
+export type { UnmappedRead } from "./internal/alignment-record";
+export * as Fastq from "./ordinary-fastq";

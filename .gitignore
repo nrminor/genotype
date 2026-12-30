@@ -62,6 +62,8 @@
 # Main TypeScript source
 !/packages/core/src/
 !/packages/core/src/*.ts
+!/packages/core/src/effect/
+!/packages/core/src/effect/*.ts
 !/packages/core/src/internal/
 !/packages/core/src/internal/*.ts
 !/packages/core/src/internal/io/
@@ -214,6 +216,7 @@
 !/tests/consumer-e2e/template/
 !/tests/consumer-e2e/template/*.json
 !/tests/consumer-e2e/template/*.ts
+!/tests/consumer-e2e/template/*.mjs
 !/tests/consumer-e2e/template/index.html
 
 # === GITHUB WORKFLOWS ===

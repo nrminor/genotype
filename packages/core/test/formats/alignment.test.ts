@@ -65,7 +65,7 @@ describe("AlignmentParser", () => {
     test("should populate quality scores as Phred+33", () => {
       const first = samRecords[0]!;
 
-      expect(first.quality.toString()).toBe("IIIIIIIIII");
+      expect(first.quality?.toString()).toBe("IIIIIIIIII");
       expect(first.qualityEncoding).toBe("phred33");
     });
 
@@ -123,7 +123,7 @@ describe("AlignmentParser", () => {
       expect(first.position).toBe(100);
       expect(first.mappingQuality).toBe(60);
       expect(first.cigar).toBe("10M");
-      expect(first.quality.toString()).toBe("IIIIIIIIII");
+      expect(first.quality?.toString()).toBe("IIIIIIIIII");
     });
   });
 
@@ -137,7 +137,8 @@ describe("AlignmentParser", () => {
 
         expect(bam.id).toBe(sam.id);
         expect(bam.sequence.toString()).toBe(sam.sequence.toString());
-        expect(bam.quality.toString()).toBe(sam.quality.toString());
+        expect(bam.quality).toBeDefined();
+        expect(bam.quality?.toString()).toBe(sam.quality?.toString());
         expect(bam.flag).toBe(sam.flag);
         expect(bam.referenceSequence).toBe(sam.referenceSequence);
         expect(bam.position).toBe(sam.position);
@@ -275,7 +276,7 @@ describe("AlignmentParser", () => {
       expect(record.lineNumber).toBeDefined();
     });
 
-    test("AlignmentRecord has QualityScoreBearing fields", () => {
+    test("scored fixture records have QualityScoreBearing fields", () => {
       const record = samRecords[0]!;
 
       expect(record.quality).toBeDefined();
